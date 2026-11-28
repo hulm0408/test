@@ -504,6 +504,42 @@ export class TelegramSlotClient {
     return null;
   }
 
+  // Public: current bot screen (text + buttons + parsed card) — harvest runner
+  // aur UI dono isi se padhte hain, taaki parsing ek hi jagah rahe.
+  async readCurrentScreen({ limit = 6, forceFetch = true } = {}) {
+    return this._withSlotLock(async () => {
+      const screen = await this._latestScreenUnlocked(limit, { forceFetch });
+      if (!screen) return null;
+      return {
+        text: screen.text || '',
+        buttons: screen.buttons || [],
+        entries: screen.entries || [],
+        card: screen.card || null,
+        messageId: messageId(screen.message),
+      };
+    });
+  }
+
+  // Public: koi bhi plain text bhejo (search-number me phone type karne ke liye)
+  async sendText(text) {
+    const message = String(text || '').trim();
+    if (!message) return { ok: false, error: 'empty text' };
+    return this._withSlotLock(async () => {
+      const client = await this._ensureConnectedUnlocked();
+      const entity = await this._ensureEntityUnlocked();
+      await client.sendMessage(entity, { message });
+      return { ok: true };
+    });
+  }
+
+  // Public: /start bhejo (harvest flow ka pehla step)
+  async sendStart() {
+    return this._withSlotLock(async () => {
+      await this._sendStartUnlocked();
+      return { ok: true };
+    });
+  }
+
   async _latestScreenUnlocked(limit = 6, { cachedMessages = null, forceFetch = false } = {}) {
     if (Array.isArray(cachedMessages) && cachedMessages.length > 0) {
       const cachedScreen = await this._screenFromMessages(cachedMessages);
