@@ -215,6 +215,23 @@ export class ToingDb {
       );
       CREATE INDEX IF NOT EXISTS idx_firebase_devices_quarantine
         ON firebase_devices(source_key, quarantined_until);
+
+      -- Harvested numbers: OTP bot ke "Active Numbers" panel se scrape kiye
+      -- gaye numbers. Ye OTP bot se aate hain (Firebase se nahi), isliye inka
+      -- apna table hai. Cooldown ke hisaab se status set hota hai taaki
+      -- harvest ke waqt hi filtered list bhi DB me padi rahe.
+      CREATE TABLE IF NOT EXISTS harvested_numbers (
+        phone TEXT PRIMARY KEY,
+        source_label TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'pool',
+        page_no INTEGER NOT NULL DEFAULT 0,
+        harvested_at INTEGER NOT NULL,
+        last_tried_at INTEGER NOT NULL DEFAULT 0,
+        otp_ok_count INTEGER NOT NULL DEFAULT 0,
+        otp_fail_count INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT NOT NULL DEFAULT ''
+      );
+      CREATE INDEX IF NOT EXISTS idx_harvested_status ON harvested_numbers(status, harvested_at);
     `);
 
     // Additive column migrations for existing installs (older SQLite files).
@@ -1699,6 +1716,105 @@ export class ToingDb {
       fail: Number(row?.fail || 0),
       quarantined: Number(row?.quarantined || 0),
     };
+  }
+
+  // ── Harvested numbers (OTP bot "Active Numbers" panel) ─────────────────────
+  // Harvest ke waqt hi cooldown check hota hai: jo number pehle se used/block
+  // hai wo `status = 'cooldown_skip'` ke saath save hota hai (record rehta hai
+  // lekin OTP lane use nahi karti), baaki `pool` me jaate hain.
+  saveHarvestedNumbers(numbers = [], { sourceLabel = '', now = Date.now() } = {}) {
+    const list = [];
+    const seen = new Set();
+    for (const raw of numbers || []) {
+      const phone = normalizePhone10(raw);
+      if (!phone || seen.has(phone)) continue;
+      seen.add(phone);
+      list.push(phone);
+    }
+    if (!list.length) return { saved: 0, kept: 0, filtered: 0, total: 0 };
+
+    let kept = 0;
+    let filtered = 0;
+    this.withTransaction(() => {
+      const ins = this.db.prepare(`
+        INSERT INTO harvested_numbers (phone, source_label, status, page_no, harvested_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(phone) DO UPDATE SET
+          source_label = excluded.source_label,
+          status = CASE
+            WHEN harvested_numbers.status = 'done' THEN harvested_numbers.status
+            ELSE excluded.status
+          END,
+          harvested_at = excluded.harvested_at
+      `);
+      for (const phone of list) {
+        const blocked = this.isPhoneBlocked(phone, now, { ignoreAlreadyRegistered: false });
+        const status = blocked ? 'cooldown_skip' : 'pool';
+        if (blocked) filtered += 1; else kept += 1;
+        ins.run(phone, String(sourceLabel || ''), status, 0, now);
+      }
+    });
+
+    const total = Number(this.db.prepare('SELECT COUNT(*) AS c FROM harvested_numbers').get()?.c || 0);
+    return { saved: list.length, kept, filtered, total };
+  }
+
+  // Harvest ke abhi tak try na hue (ya retry-able) numbers — OTP lane inhe leti hai.
+  listHarvestedPool({ limit = 50, now = Date.now(), includeFailed = false } = {}) {
+    const statuses = includeFailed ? ['pool', 'otp_fail'] : ['pool'];
+    const ph = statuses.map(() => '?').join(', ');
+    const rows = this.db.prepare(`
+      SELECT phone, status, otp_ok_count, otp_fail_count
+      FROM harvested_numbers
+      WHERE status IN (${ph})
+      ORDER BY otp_ok_count DESC, harvested_at ASC
+      LIMIT ?
+    `).all(...statuses, Math.max(1, Number(limit) || 50));
+    return rows
+      .map((r) => ({ phone: String(r.phone), status: String(r.status) }))
+      .filter((r) => !this.isPhoneBlocked(r.phone, now, { ignoreAlreadyRegistered: false }));
+  }
+
+  markHarvestedResult(phone, { status = 'otp_fail', error = '', now = Date.now() } = {}) {
+    const p = normalizePhone10(phone);
+    if (!p) return { ok: false };
+    const row = this.db.prepare('SELECT * FROM harvested_numbers WHERE phone = ?').get(p);
+    if (!row) return { ok: false, reason: 'not_harvested' };
+    if (status === 'done') {
+      this.db.prepare(`
+        UPDATE harvested_numbers
+        SET status = 'done', otp_ok_count = otp_ok_count + 1, last_tried_at = ?, last_error = ''
+        WHERE phone = ?
+      `).run(now, p);
+    } else {
+      this.db.prepare(`
+        UPDATE harvested_numbers
+        SET status = ?, otp_fail_count = otp_fail_count + 1, last_tried_at = ?, last_error = ?
+        WHERE phone = ?
+      `).run(String(status), now, String(error || '').slice(0, 160), p);
+    }
+    return { ok: true };
+  }
+
+  getHarvestSummary() {
+    const rows = this.db.prepare(`
+      SELECT status, COUNT(*) AS c FROM harvested_numbers GROUP BY status
+    `).all();
+    const byStatus = {};
+    for (const r of rows) byStatus[String(r.status)] = Number(r.c || 0);
+    const total = Object.values(byStatus).reduce((a, b) => a + b, 0);
+    const last = this.db.prepare('SELECT MAX(harvested_at) AS t FROM harvested_numbers').get();
+    return { total, byStatus, lastHarvestAt: Number(last?.t || 0) };
+  }
+
+  clearHarvestedNumbers({ statuses = null } = {}) {
+    if (!statuses || !statuses.length) {
+      const res = this.db.prepare('DELETE FROM harvested_numbers').run();
+      return Number(res.changes || 0);
+    }
+    const ph = statuses.map(() => '?').join(', ');
+    const res = this.db.prepare(`DELETE FROM harvested_numbers WHERE status IN (${ph})`).run(...statuses);
+    return Number(res.changes || 0);
   }
 }
 

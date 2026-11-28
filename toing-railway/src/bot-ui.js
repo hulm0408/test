@@ -12,6 +12,9 @@ import { verifyFirebaseSource } from './firebase-client.js';
 import { REPORT_FILE, REPORT_KEY, formatPresenceReport, parsePresenceReport } from './firebase-presence-report.js';
 import { readTextDocument } from './telegram-text-document.js';
 import { parseCsvList } from './config.js';
+import { ActiveNumbersHarvester } from './harvest-runner.js';
+import { HarvestedOtpRunner } from './harvested-otp-runner.js';
+import { formatHarvestProgress } from './number-harvest.js';
 
 function esc(s = '') {
   return String(s ?? '')
@@ -30,6 +33,10 @@ function fmtDuration(sec = 0) {
 export function registerBotUi({ bot, db, slotManager, firebaseManager = null, toingClient, getRuntimeConfig, fetchImpl = fetch }) {
   // Per-chat interactive state (import prompt / phone login flow / setkey prompt / fb_add prompt)
   const chatModes = new Map(); // chatId -> { type: 'import'|'setkey'|'login'|'fb_add', ... }
+
+  // Active Numbers harvest + harvested OTP loop — ek time par ek hi chalega
+  // (OTP bot ka ek hi chat hai, parallel harvest aapas me takra jaayega).
+  const harvestState = { running: false, harvester: null, otpRunner: null, lastResult: null, progress: null };
 
   async function switchFirebaseMode(enable) {
     const next = Boolean(enable);
@@ -733,6 +740,198 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
   bot.command(['firebase', 'fb'], async (ctx) => {
     const { text, extra } = buildFirebasePanelView();
     await ctx.reply(text, extra);
+  });
+
+  // ── Active Numbers harvest (OTP bot panel se 3000+ numbers) ────────────────
+  function harvestOwnerSlot() {
+    // Harvest ke liye ek connected slot chahiye (uska Telegram session OTP bot
+    // se baat karega). Pehla healthy slot lete hain.
+    const slots = slotManager?.getSlots ? slotManager.getSlots() : [];
+    const ready = slots.find((s) => s.client && s.account?.enabled);
+    return ready?.client || null;
+  }
+
+  function buildHarvestPanel() {
+    const sum = db.getHarvestSummary();
+    const last = sum.lastHarvestAt
+      ? new Date(sum.lastHarvestAt).toISOString().replace('T', ' ').slice(0, 16) + ' UTC'
+      : 'kabhi nahi';
+    const b = sum.byStatus || {};
+    const lines = [
+      `📱 <b>ACTIVE NUMBERS HARVEST</b>`,
+      ``,
+      `🗄 <b>Pool (harvested numbers):</b> <code>${sum.total}</code> total`,
+      `• 🟢 pool (try pending): <code>${b.pool || 0}</code>`,
+      `• ✅ done (OTP mila): <code>${b.done || 0}</code>`,
+      `• ⏱ otp_fail: <code>${b.otp_fail || 0}</code>`,
+      `• 🚫 cooldown_skip: <code>${b.cooldown_skip || 0}</code>`,
+      `🕒 Last harvest: <code>${esc(last)}</code>`,
+      harvestState.running
+        ? `⏳ <b>Chal raha hai:</b> <code>${esc(formatHarvestProgress(harvestState.progress || {}))}</code>`
+        : '',
+      harvestState.lastResult
+        ? `📊 <b>Last run:</b> ${esc(harvestState.lastResult)}`
+        : '',
+      ``,
+      `<i>Harvest OTP bot ke "Active Numbers" panel se paginated list padhta hai (arrow se aage), cooldown waale numbers skip karta hai, aur baaki DB me save karta hai.</i>`,
+    ].filter(Boolean);
+    return {
+      text: lines.join('\n'),
+      extra: {
+        parse_mode: 'HTML',
+        ...Markup.inlineKeyboard([
+          [Markup.button.callback(harvestState.running ? '⏳ Harvest chal raha hai…' : '🚀 Start Harvest', 'harvest_start')],
+          [Markup.button.callback('🔁 OTP Try (15s each)', 'harvest_otp_run'), Markup.button.callback('🔄 Refresh', 'harvest_panel')],
+          [Markup.button.callback('🗑 Clear otp_fail', 'harvest_clear_fail'), Markup.button.callback('🗑 Clear ALL pool', 'harvest_clear_all_ask')],
+          [Markup.button.callback('🏠 Dashboard', 'act_dash')],
+        ]),
+      },
+    };
+  }
+
+  async function runHarvest(ctx) {
+    if (harvestState.running) {
+      await ctx.reply('⏳ Harvest pehle se chal raha hai — khatam hone do (/harveststop se rok sakte ho).');
+      return;
+    }
+    const client = harvestOwnerSlot();
+    if (!client) {
+      await ctx.reply('❌ Koi connected slot nahi mila. Pehle /slots se ek account add/connect karo — harvest usi Telegram session se OTP bot padhega.');
+      return;
+    }
+    harvestState.running = true;
+    harvestState.progress = { page: 0, fetched: 0, kept: 0, filtered: 0 };
+    await ctx.reply('🚀 Harvest shuru — /start bheja ja raha hai, phir Active Numbers ke pages padhenge. Poora hone par yahin report aa jayegi.');
+
+    const harvester = new ActiveNumbersHarvester({
+      db,
+      slotClient: client,
+      logger: console,
+      shouldAbort: () => !harvestState.running,
+    });
+    harvestState.harvester = harvester;
+
+    // Panel ko live progress dikhane ke liye periodic edit
+    const tick = setInterval(() => {
+      harvestState.progress = { ...harvester.progress };
+    }, 2000).unref?.() || setInterval(() => { harvestState.progress = { ...harvester.progress }; }, 2000);
+
+    try {
+      const res = await harvester.run({ sourceLabel: client.profile?.id || 'hathi' });
+      harvestState.lastResult = res.ok
+        ? `${res.pages} page · ${res.fetched} numbers · ${res.kept} pool me · ${res.filtered} cooldown skip`
+        : `❌ ${res.error}`;
+      await ctx.reply([
+        res.ok ? '✅ <b>Harvest complete!</b>' : '❌ <b>Harvest fail</b>',
+        res.ok
+          ? `📄 Pages padhe: <code>${res.pages}</code>\n🔢 Unique numbers: <code>${res.fetched}</code>\n✅ Pool me saved: <code>${res.kept}</code>\n🚫 Cooldown skip: <code>${res.filtered}</code>\n🗄 DB total: <code>${res.totalInDb}</code>`
+          : `⚠️ ${esc(res.error)}`,
+        res.ok ? '\nAb 🔁 <b>OTP Try</b> dabao — har number par /start → search → send OTP → 15s wait chalega.' : '',
+      ].filter(Boolean).join('\n'), { parse_mode: 'HTML' });
+    } catch (err) {
+      harvestState.lastResult = `❌ ${String(err?.message || err).slice(0, 120)}`;
+      await ctx.reply(`❌ Harvest error: <code>${esc(String(err?.message || err).slice(0, 200))}</code>`, { parse_mode: 'HTML' });
+    } finally {
+      clearInterval(tick);
+      harvestState.running = false;
+      harvestState.harvester = null;
+      harvestState.progress = null;
+    }
+  }
+
+  async function runHarvestedOtp(ctx, { limit = 0 } = {}) {
+    if (harvestState.running) {
+      await ctx.reply('⏳ Ek process pehle se chal raha hai — pehle use khatam hone do.');
+      return;
+    }
+    const pool = db.listHarvestedPool({ limit: limit > 0 ? limit : 1 });
+    if (!pool.length) {
+      await ctx.reply('📭 Pool khali hai — pehle 🚀 Start Harvest karo (ya cooldown clear karo taaki numbers wapas pool me aayein).');
+      return;
+    }
+    const client = harvestOwnerSlot();
+    if (!client) {
+      await ctx.reply('❌ Koi connected slot nahi mila — OTP try ke liye ek connected Telegram account chahiye.');
+      return;
+    }
+    harvestState.running = true;
+    await ctx.reply(`🔁 OTP try shuru (${limit > 0 ? limit : 'saare'} numbers, har ek par 15s). /harveststop se rok sakte ho.`);
+
+    const runner = new HarvestedOtpRunner({
+      db,
+      slotClient: client,
+      logger: console,
+      otpTimeoutMs: Number(getRuntimeConfig().harvestOtpTimeoutMs) || 15_000,
+      shouldAbort: () => !harvestState.running,
+    });
+    harvestState.otpRunner = runner;
+    try {
+      const res = await runner.run({ limit });
+      harvestState.lastResult = `OTP try: ✅ ${res.succeeded} · ⏱ ${res.timedOut} · ⚠️ ${res.failed}`;
+      await ctx.reply([
+        '📊 <b>OTP try complete</b>',
+        `✅ OTP mila: <code>${res.succeeded}</code>`,
+        `⏱ Timeout (15s): <code>${res.timedOut}</code>`,
+        `⚠️ Error: <code>${res.failed}</code>`,
+        `🔢 Tried: <code>${res.tried}</code>`,
+      ].join('\n'), { parse_mode: 'HTML' });
+    } finally {
+      harvestState.running = false;
+      harvestState.otpRunner = null;
+    }
+  }
+
+  bot.command(['harvest', 'pool', 'active'], async (ctx) => {
+    const { text, extra } = buildHarvestPanel();
+    await ctx.reply(text, extra);
+  });
+
+  bot.command('harveststop', async (ctx) => {
+    if (!harvestState.running) {
+      await ctx.reply('ℹ️ Koi harvest/OTP process nahi chal raha.');
+      return;
+    }
+    harvestState.running = false;
+    try { harvestState.harvester?.stop(); } catch {}
+    try { harvestState.otpRunner?.stop(); } catch {}
+    await ctx.reply('🛑 Stop request bheji — current page/number ke baad ruk jayega (jo harvest hua wo save ho jayega).');
+  });
+
+  bot.action('harvest_panel', async (ctx) => {
+    await ctx.answerCbQuery().catch(() => {});
+    const { text, extra } = buildHarvestPanel();
+    await ctx.editMessageText(text, extra).catch(() => ctx.reply(text, extra));
+  });
+
+  bot.action('harvest_start', async (ctx) => {
+    await ctx.answerCbQuery('Harvest shuru…').catch(() => {});
+    await runHarvest(ctx);
+  });
+
+  bot.action('harvest_otp_run', async (ctx) => {
+    await ctx.answerCbQuery('OTP try shuru…').catch(() => {});
+    await runHarvestedOtp(ctx);
+  });
+
+  bot.action('harvest_clear_fail', async (ctx) => {
+    await ctx.answerCbQuery().catch(() => {});
+    const n = db.clearHarvestedNumbers({ statuses: ['otp_fail', 'error'] });
+    await ctx.reply(`🗑 Cleared <code>${n}</code> failed numbers — ab wapas pool me aayenge.`, { parse_mode: 'HTML' });
+  });
+
+  bot.action('harvest_clear_all_ask', async (ctx) => {
+    await ctx.answerCbQuery().catch(() => {});
+    const sum = db.getHarvestSummary();
+    await ctx.reply(
+      `⚠️ Poora harvested pool delete? <code>${sum.total}</code> numbers hat jayenge.`,
+      { parse_mode: 'HTML', ...Markup.inlineKeyboard([[Markup.button.callback('✅ Haan, delete karo', 'harvest_clear_all_yes'), Markup.button.callback('❌ Cancel', 'harvest_panel')]]) }
+    );
+  });
+
+  bot.action('harvest_clear_all_yes', async (ctx) => {
+    await ctx.answerCbQuery().catch(() => {});
+    const n = db.clearHarvestedNumbers();
+    await ctx.reply(`🗑 Poora pool clear — <code>${n}</code> numbers hate.`, { parse_mode: 'HTML' });
   });
 
   bot.command(['logs', 'log', 'reasons'], async (ctx) => {

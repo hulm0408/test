@@ -236,6 +236,18 @@ export class SlotManager {
     return this.startAll();
   }
 
+  // Public: connected slot clients (harvest / OTP-try flows ke liye).
+  // Sirf wahi workers jinka Telegram client connected hai.
+  getSlots() {
+    return [...this.workers.values()]
+      .filter((w) => w?.client)
+      .map((w) => ({
+        account: w.account,
+        client: w.client,
+        slotNo: w.account?.slotNo || 0,
+      }));
+  }
+
   getDashboardSnapshot(now = Date.now()) {
     const accounts = this.db.listAccounts({ includeSession: false });
     const throughput = this.db.getThroughputStats(now);
