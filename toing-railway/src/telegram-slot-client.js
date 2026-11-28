@@ -480,7 +480,14 @@ export class TelegramSlotClient {
     }
   }
 
-  async _screenFromMessages(messages = []) {
+  // Messages me se "screen" banao. IMPORTANT: pehla button-wala message return
+  // karna galat tha — OTP bot ka purana WELCOME screen bhi buttons wala hota hai
+  // (FIND NUMBER / ACTIVE NUMBERS / ...), isliye harvest "Active Numbers" na
+  // milne par purane welcome screen par atak jata tha. Ab:
+  //   1. `match` callback diya ho to pehle wohi screen dhoondho
+  //   2. warna newest edited/bumped message jeetta hai (bot panel edit karta hai)
+  async _screenFromMessages(messages = [], { match = null } = {}) {
+    const scored = [];
     for (const message of messages) {
       const buttons = await getMessageButtons(message);
       const entries = buttons
@@ -492,23 +499,32 @@ export class TelegramSlotClient {
         .filter((e) => e.text);
       if (!entries.length) continue;
       const text = messageText(message);
-      return {
+      const screen = {
         message,
         text,
         entries,
         buttons: entries.map((e) => e.text),
         buttonRoles: entries.map((e) => e.role),
         card: parseTelegramNumberCard(text),
+        freshness: Math.max(messageEditMs(message), messageDateMs(message)),
       };
+      if (typeof match === 'function') {
+        let ok = false;
+        try { ok = Boolean(match(screen)); } catch { ok = false; }
+        if (ok) return screen;
+      }
+      scored.push(screen);
     }
-    return null;
+    if (!scored.length) return null;
+    scored.sort((a, b) => (b.freshness || 0) - (a.freshness || 0));
+    return scored[0];
   }
 
   // Public: current bot screen (text + buttons + parsed card) — harvest runner
   // aur UI dono isi se padhte hain, taaki parsing ek hi jagah rahe.
-  async readCurrentScreen({ limit = 6, forceFetch = true } = {}) {
+  async readCurrentScreen({ limit = 6, forceFetch = true, match = null } = {}) {
     return this._withSlotLock(async () => {
-      const screen = await this._latestScreenUnlocked(limit, { forceFetch });
+      const screen = await this._latestScreenUnlocked(limit, { forceFetch, match });
       if (!screen) return null;
       return {
         text: screen.text || '',
@@ -540,17 +556,17 @@ export class TelegramSlotClient {
     });
   }
 
-  async _latestScreenUnlocked(limit = 6, { cachedMessages = null, forceFetch = false } = {}) {
+  async _latestScreenUnlocked(limit = 6, { cachedMessages = null, forceFetch = false, match = null } = {}) {
     if (Array.isArray(cachedMessages) && cachedMessages.length > 0) {
-      const cachedScreen = await this._screenFromMessages(cachedMessages);
+      const cachedScreen = await this._screenFromMessages(cachedMessages, { match });
       if (cachedScreen) return cachedScreen;
     }
     const messages = await this._getMessagesCachedOrFetchUnlocked({ limit, forceFetch });
-    const screen = await this._screenFromMessages(messages);
+    const screen = await this._screenFromMessages(messages, { match });
     if (screen || forceFetch) return screen;
     // One fallback fetch if push cache had no interactive button screen
     const fresh = await this._fetchIncomingUnlocked(limit);
-    return this._screenFromMessages(fresh);
+    return this._screenFromMessages(fresh, { match });
   }
 
   async _safeClickButton(entry, { timeoutMs = 4_500 } = {}) {

@@ -15,7 +15,10 @@ import { normalizeFancyText } from './otp-profiles.js';
 
 // Sirf tab match karo jab digit-run ke aage-peeche aur digit na ho. Warna
 // "919999999999" jaise invalid run se "9999999999" nikal aata tha.
-const DIGIT_RUN = /(?<!\d)(?:\+?91[\s-]*)?[6-9]\d{4}[\s-]?\d{5}(?!\d)/g;
+// NOTE: real Hathi panel `+91 72758 01064` format deta hai — yaani 5+5 digits
+// ke beech space. Pehle wala regex sirf ek optional space leta tha, isliye
+// poora page 0 numbers de raha tha. Ab 4-5 digit block + optional separator.
+const DIGIT_RUN = /(?<![\d])(?:\+?91[\s-]*)?[6-9]\d{4}[\s-]?\d{5}(?!\d)/g;
 
 // Page/button texts jo "agla page" hain. Hathi ke UI me arrow icon (➡️, ▶,
 // ⏭) ya "Next"/"More" hota hai. "New Number"/"Find Number" kabhi next-page

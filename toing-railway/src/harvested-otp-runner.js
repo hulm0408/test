@@ -65,17 +65,22 @@ export class HarvestedOtpRunner {
     this.abortRequested = true;
   }
 
-  async _screen() {
+  // Welcome screen par bhi buttons hote hain — isliye jab kisi khaas button ki
+  // talash ho to `match` pass karo, warna purana screen mil sakta hai.
+  async _screen({ match = null } = {}) {
     if (typeof this.slotClient.readCurrentScreen === 'function') {
-      return this.slotClient.readCurrentScreen();
+      return this.slotClient.readCurrentScreen({ forceFetch: true, match });
     }
     throw new Error('slotClient me screen reader nahi mila');
   }
 
-  async _click(index) {
-    const screen = await this._screen();
-    const entry = screen?.entries?.[index];
+  async _click(index, { screen = null, expect = null, match = null } = {}) {
+    const sc = screen || (match ? await this._screen({ match }) : await this._screen());
+    const entry = sc?.entries?.[index];
     if (!entry) return { ok: false, reason: 'button-not-found' };
+    if (expect && !expect(String(entry.text || ''))) {
+      return { ok: false, reason: `label-mismatch:${String(entry.text || '').slice(0, 40)}` };
+    }
     const res = await this.slotClient._safeClickButton(entry);
     return { ok: Boolean(res?.clicked), reason: res?.reason || '' };
   }
@@ -87,6 +92,24 @@ export class HarvestedOtpRunner {
       await this.slotClient._sendStartUnlocked();
     }
     await sleep(this.settleMs);
+  }
+
+  // Bot ko reply ka waqt do — fixed sleep se purana screen padh liya jata tha.
+  async _waitForScreen({ match = null, timeoutMs = null } = {}) {
+    const budget = Math.max(this.stepWaitMs, Number(timeoutMs) || this.stepWaitMs);
+    const deadline = Date.now() + budget;
+    let last = null;
+    for (;;) {
+      if (this._aborted()) return last;
+      last = await this._screen({ match }).catch(() => null);
+      if (last) {
+        let ok = true;
+        if (match) { try { ok = Boolean(match(last)); } catch { ok = false; } }
+        if (ok) return last;
+      }
+      if (Date.now() >= deadline) return last;
+      await new Promise((r) => setTimeout(r, 350));
+    }
   }
 
   // Ek number par poora flow: /start -> search -> type -> send OTP -> 15s wait.
@@ -101,18 +124,14 @@ export class HarvestedOtpRunner {
       if (this._aborted()) return { ok: false, reason: 'aborted' };
 
       // 2. "Search Number" / "Find Numbers" button.
-      let screen = await this._screen();
+      const hasSearchBtn = (sc) => findSearchButtonIndex(sc?.buttons || []) >= 0;
+      let screen = await this._waitForScreen({ match: hasSearchBtn });
       let searchIdx = findSearchButtonIndex(screen?.buttons || []);
-      if (searchIdx < 0) {
-        await sleep(this.stepWaitMs);
-        screen = await this._screen();
-        searchIdx = findSearchButtonIndex(screen?.buttons || []);
-      }
       if (searchIdx < 0) {
         this.stats.failed += 1;
         return { ok: false, reason: 'search_button_not_found' };
       }
-      const clicked = await this._click(searchIdx);
+      const clicked = await this._click(searchIdx, { screen, expect: isSearchNumberButton });
       if (!clicked.ok) {
         this.stats.failed += 1;
         return { ok: false, reason: 'search_click_failed' };
@@ -133,7 +152,7 @@ export class HarvestedOtpRunner {
       screen = await this._screen();
       const sendIdx = findSendOtpButtonIndex(screen?.buttons || []);
       if (sendIdx >= 0) {
-        await this._click(sendIdx);
+        await this._click(sendIdx, { screen });
         await sleep(this.stepWaitMs);
       }
 
