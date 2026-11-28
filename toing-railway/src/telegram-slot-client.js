@@ -271,6 +271,51 @@ export class TelegramSlotClient {
     return this.profile;
   }
 
+  // ── Solo hold: harvest / manual takeover ────────────────────────────────
+  // Harvest ke dauran ye client sirf harvest ke liye reserve hota hai. Worker
+  // jaisa bhi method call kare (claimFreshNumber / waitForOtp), wo yahin ruk
+  // jata hai — warna worker usi Telegram session par "NEW NUMBER" tap karta
+  // rehta hai (production bug: "baar baar new number par tap kar raha").
+  async _acquireSolo(owner) {
+    this._soloOwner = owner || 'solo';
+    this._soloStartedAt = Date.now();
+    while (this._soloBusy) {
+      await new Promise((r) => setTimeout(r, 120));
+    }
+    this._soloBusy = true;
+  }
+
+  _releaseSolo() {
+    this._soloBusy = false;
+    this._soloOwner = '';
+    const waiters = this._soloWaiters || [];
+    this._soloWaiters = [];
+    for (const fn of waiters) { try { fn(); } catch {} }
+  }
+
+  // Worker ke liye gate: solo hold ho to wait karo, phir bhi sirf tab chalo
+  // jab tak wapas solo na ho jaye (ya release ho jaye).
+  async _holdUnlessSolo(methodName = '') {
+    if (!this._soloOwner) return;
+    // NOTE: yahan `_soloBusy` check nahi karna. Harvest khud in methods ko
+    // call hi nahi karta (wo readCurrentScreen / _safeClickButton / sendText
+    // use karta hai) — agar yahan bypass rakha to worker harvest ke dauran
+    // NEW NUMBER tap kar deta hai. Wahi production bug tha.
+    // Worker call: harvest ke khatam hone tak intezaar, phir throw → worker
+    // uska cycle abort karke aage badh jata hai.
+    await new Promise((resolve) => {
+      (this._soloWaiters = this._soloWaiters || []).push(resolve);
+      const t = setInterval(() => {
+        if (!this._soloOwner) { clearInterval(t); resolve(); }
+      }, 400);
+      if (typeof t.unref === 'function') t.unref();
+      this._soloTimer = t;
+    });
+    const err = new Error(`slot solo-held tha, ${methodName} skip kiya`);
+    err.code = 'SLOT_SOLO_HELD';
+    throw err;
+  }
+
   _withSlotLock(fn) {
     const prev = this._lock.catch(() => {});
     let release;
@@ -693,6 +738,7 @@ export class TelegramSlotClient {
     pendingMaxWaitMs = 60_000,
     shouldAbort = null,
   } = {}) {
+    await this._holdUnlessSolo('claimFreshNumber');
     return this._withSlotLock(async () => {
       const budgetMs = Math.max(200, Number(timeoutMs) || 25_000);
       const maxPendingMs = Math.max(budgetMs, Number(pendingMaxWaitMs) || 60_000);
@@ -915,6 +961,7 @@ export class TelegramSlotClient {
   // CRITICAL: Call BEFORE Toing send_otp so fast 1-2s OTPs are NEVER ignored!
   // Uses warm push cache when available (0 GetHistory RPCs!).
   async captureOtpWatermark(phone) {
+    await this._holdUnlessSolo('captureOtpWatermark');
     return this._withSlotLock(async () => {
       const ts = Date.now();
       try {
@@ -1041,6 +1088,7 @@ export class TelegramSlotClient {
     acceptAnyAfterMs: acceptAnyOverrideMs = null,
     shouldAbort = null,
   } = {}) {
+    await this._holdUnlessSolo('waitForOtp');
     return this._withSlotLock(async () => {
       this.botPacer?.markOtpWaitStart(this.profile.id);
       try {

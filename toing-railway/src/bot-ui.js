@@ -36,7 +36,7 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
 
   // Active Numbers harvest + harvested OTP loop — ek time par ek hi chalega
   // (OTP bot ka ek hi chat hai, parallel harvest aapas me takra jaayega).
-  const harvestState = { running: false, harvester: null, otpRunner: null, lastResult: null, progress: null };
+  const harvestState = { running: false, harvester: null, otpRunner: null, lastResult: null, progress: null, solo: null };
 
   async function switchFirebaseMode(enable) {
     const next = Boolean(enable);
@@ -751,6 +751,53 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
     return ready?.client || null;
   }
 
+  // Worker ko pause kiye bina harvest shuru karna hi wo bug tha jisme worker
+  // harvest ke dauran "NEW NUMBER" tap karta rehta tha. Ab har run isi se
+  // guzarta hai; `finally` me release hota hai.
+  async function withSoloSession(reason, fn) {
+    const solo = beginSoloSession(reason);
+    if (!solo.client) {
+      await fn(null, solo);
+      return;
+    }
+    await solo.acquire();
+    try {
+      return await fn(solo.client, solo);
+    } finally {
+      solo.release();
+    }
+  }
+
+  // Harvest/OTP chalane se pehle us slot ka worker PAUSE karo aur client ko
+  // solo hold me lo. Warna worker usi Telegram session par chupke se
+  // "NEW NUMBER" tap karta rehta hai (production bug).
+  function beginSoloSession(reason = 'harvest') {
+    const slots = slotManager?.getSlots ? slotManager.getSlots() : [];
+    const target = slots.find((s) => s.client && s.account?.enabled) || slots.find((s) => s.client);
+    const client = target?.client || null;
+    const pausedWorkers = [];
+    if (target) {
+      for (const worker of slotManager?.workers?.values?.() || []) {
+        if (!worker || worker === target.worker) continue;
+        // Sirf isi account ka worker pause karo — baaki slots chalte rahenge.
+        if (Number(worker.account?.id) !== Number(target.account?.id)) continue;
+        try { worker.pause(reason); pausedWorkers.push(worker); } catch {}
+      }
+    }
+    return {
+      client,
+      slot: target || null,
+      pausedWorkers,
+      async acquire() {
+        if (client?._acquireSolo) await client._acquireSolo(reason);
+      },
+      release() {
+        if (client?._releaseSolo) { try { client._releaseSolo(); } catch {} }
+        for (const worker of pausedWorkers) { try { worker.resume(); } catch {} }
+      },
+    };
+  }
+
   function buildHarvestPanel() {
     const sum = db.getHarvestSummary();
     const last = sum.lastHarvestAt
@@ -801,7 +848,13 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
     }
     harvestState.running = true;
     harvestState.progress = { page: 0, fetched: 0, kept: 0, filtered: 0 };
-    await ctx.reply('🚀 Harvest shuru — /start bheja ja raha hai, phir Active Numbers ke pages padhenge. Poora hone par yahin report aa jayegi.');
+    await ctx.reply([
+      '🚀 <b>Harvest shuru</b>',
+      '',
+      '⏸ Us slot ka worker <b>pause</b> kar diya hai — harvest ke dauran koi NEW NUMBER / OTP tap nahi hoga.',
+      'Ab: /start → <b>📊 ACTIVE NUMBERS</b> → phir ▶️ se page-by-page poora list.',
+      'Poora hone par yahin report aa jayegi. Rokna ho to /harveststop.',
+    ].join('\n'), { parse_mode: 'HTML' });
 
     const harvester = new ActiveNumbersHarvester({
       db,
@@ -816,6 +869,10 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
       harvestState.progress = { ...harvester.progress };
     }, 2000).unref?.() || setInterval(() => { harvestState.progress = { ...harvester.progress }; }, 2000);
 
+    // SLOT SOLO: harvest ke poore dauran worker paused + client reserved.
+    const solo = beginSoloSession('harvest');
+    harvestState.solo = solo;
+    await solo.acquire();
     try {
       const res = await harvester.run({ sourceLabel: client.profile?.id || 'hathi' });
       harvestState.lastResult = res.ok
@@ -833,6 +890,8 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
       await ctx.reply(`❌ Harvest error: <code>${esc(String(err?.message || err).slice(0, 200))}</code>`, { parse_mode: 'HTML' });
     } finally {
       clearInterval(tick);
+      solo.release();
+      if (harvestState.solo === solo) harvestState.solo = null;
       harvestState.running = false;
       harvestState.harvester = null;
       harvestState.progress = null;
@@ -855,7 +914,10 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
       return;
     }
     harvestState.running = true;
-    await ctx.reply(`🔁 OTP try shuru (${limit > 0 ? limit : 'saare'} numbers, har ek par 15s). /harveststop se rok sakte ho.`);
+    const solo = beginSoloSession('harvest_otp');
+    harvestState.solo = solo;
+    await solo.acquire();
+    await ctx.reply(`🔁 OTP try shuru (${limit > 0 ? limit : 'saare'} numbers, har ek par 15s). Worker paused hai — koi NEW NUMBER tap nahi hoga. /harveststop se rok sakte ho.`);
 
     const runner = new HarvestedOtpRunner({
       db,
@@ -876,6 +938,8 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
         `🔢 Tried: <code>${res.tried}</code>`,
       ].join('\n'), { parse_mode: 'HTML' });
     } finally {
+      solo.release();
+      if (harvestState.solo === solo) harvestState.solo = null;
       harvestState.running = false;
       harvestState.otpRunner = null;
     }
@@ -891,10 +955,17 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
       await ctx.reply('ℹ️ Koi harvest/OTP process nahi chal raha.');
       return;
     }
+    // Turant flag girao: har loop iteration aur har click se pehle check hota hai.
     harvestState.running = false;
     try { harvestState.harvester?.stop(); } catch {}
     try { harvestState.otpRunner?.stop(); } catch {}
-    await ctx.reply('🛑 Stop request bheji — current page/number ke baad ruk jayega (jo harvest hua wo save ho jayega).');
+    // Slot turant wapas worker ko do — ab koi NEW NUMBER tap nahi hoga.
+    try { harvestState.solo?.release?.(); } catch {}
+    await ctx.reply([
+      '🛑 <b>Stop ho gaya.</b>',
+      'Jo pages padhe gaye wo DB me save hain (incremental save) — kuch nahi gaya.',
+      'Slot wapas worker ko de diya, ab normal kaam chalega.',
+    ].join('\n'), { parse_mode: 'HTML' });
   });
 
   bot.action('harvest_panel', async (ctx) => {

@@ -44,7 +44,7 @@ export class SlotWorker {
     this._wakeCooldown = false;
     this._loopPromise = null;
 
-    this.stage = 'idle'; // idle|connecting|claiming|sending_otp|waiting_otp|verifying|exporting|cooldown|dead|stopped
+    this.stage = 'idle'; // idle|paused|connecting|claiming|sending_otp|waiting_otp|verifying|exporting|cooldown|dead|stopped
     this.stageStartedAt = Date.now();
     this.currentPhone = '';
     this.lastError = account.lastError || '';
@@ -127,6 +127,45 @@ export class SlotWorker {
       this.cooldownUntil = 0;
       this.lastError = '';
     }
+  }
+
+  // Harvest / mannual takeover ke liye: worker ko temporarly rok do.
+  // Iske bina harvest ke dauran worker CHUPKE se usi Telegram session par
+  // "NEW NUMBER" tap karta rehta hai (production bug: "baar baar new number
+  // par tap kar raha").
+  pause(reason = 'harvest') {
+    this.pauseReason = reason;
+    this._pauseWaiter = this._pauseWaiter || [];
+  }
+
+  resume() {
+    this.pauseReason = '';
+    const waiters = this._pauseWaiter || [];
+    this._pauseWaiter = [];
+    for (const fn of waiters) { try { fn(); } catch {} }
+  }
+
+  isPaused() {
+    return Boolean(this.pauseReason);
+  }
+
+  // Worker ko chalu rakhte hue, jab tak pause hai tab tak kuch na karo.
+  async _waitWhilePaused() {
+    if (!this.pauseReason) return false;
+    this._setStage('paused', this.pauseReason);
+    const warned = this._pauseWarnedAt || 0;
+    if (Date.now() - warned > 60_000) {
+      this._pauseWarnedAt = Date.now();
+      console.log(`[Slot #${this.account.slotNo}] paused (${this.pauseReason}) — koi Telegram action nahi`);
+    }
+    await new Promise((resolve) => {
+      (this._pauseWaiter = this._pauseWaiter || []).push(resolve);
+      const t = setInterval(() => {
+        if (!this.pauseReason) { clearInterval(t); resolve(); }
+      }, 500);
+      if (typeof t.unref === 'function') t.unref();
+    });
+    return true;
   }
 
   _isAborted() {
@@ -311,6 +350,7 @@ export class SlotWorker {
 
     for (let skip = 0; skip < maxFastSkips; skip++) {
       if (this._isAborted()) return { ok: false, aborted: true };
+      if (await this._waitWhilePaused()) return { ok: false, aborted: true, paused: true };
       if (skip > 0) {
         // Gentle spacing after deciding to skip the previous arrived number before clicking NEW NUMBER once again
         await this._sleepInterruptible(500);
@@ -867,8 +907,19 @@ export class SlotWorker {
     }
 
     while (!this.stopRequested && this.healthStatus !== 'dead') {
+      // PAUSE GATE: harvest ya manual takeover ke dauran koi Telegram action
+      // nahi. Iske bina worker usi session par "NEW NUMBER" tap karta rehta tha
+      // (production bug). Pause khatam hone par wahi se aage chalta hai.
+      if (this.pauseReason) {
+        await this._waitWhilePaused();
+        if (this.stopRequested) break;
+        continue;
+      }
+
       this._cycleAborted = false;
       await this._runSingleCycle();
+      // Cycle ke turant baad bhi pause check — harvest ne beech me shuru kiya ho.
+      if (this.pauseReason) continue;
       if (this.stopRequested || this.healthStatus === 'dead') break;
 
       // Tiny randomized jitter keeps 50 slots desynchronized (smoother throughput, fewer 429 bursts)
@@ -891,6 +942,8 @@ export class SlotWorker {
       otpBot: this.otpBotProfile,
       running: this.running,
       stage: this.stage,
+      paused: Boolean(this.pauseReason),
+      pauseReason: this.pauseReason || '',
       stageAgeSec: Math.round(Math.max(0, now - this.stageStartedAt) / 1000),
       currentPhone: this.currentPhone,
       healthStatus: this.healthStatus,
