@@ -2226,3 +2226,60 @@ test('33. A source quarantined mid-pass stops feeding candidates immediately', a
     db.close();
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// ── Harvest ke dauran worker "NEW NUMBER" tap karta tha (production bug) ───
+// Harvest apne aap us slot ka Telegram session use karta hai. Worker usi client
+// par chalta rehta tha, isliye wo chupke se NEW NUMBER dabata rehta tha aur
+// harvest ka panel badal jata tha.
+
+test('worker: pause hone par koi cycle nahi chalti', async () => {
+  let cycles = 0;
+  const worker = new SlotWorker({
+    account: { id: 7, slotNo: 1, label: 'paused-slot', enabled: true },
+    db: {
+      updateAccountHealth() {}, releaseClaim() {}, getHarvestedPool: () => [], claimSlotPhone: () => null,
+      listNumbers: () => [], markNumberUsed() {},
+    },
+    getRuntimeConfig: () => ({ slotJitterMinMs: 10, slotJitterMaxMs: 20, telegramApiId: 1, telegramApiHash: 'x' }),
+    clientFactory: () => ({ async connect() {}, async disconnect() {}, async setBotProfile() {} }),
+    onSlotAlert() {},
+  });
+  worker._runSingleCycle = async () => { cycles += 1; };
+  worker.pause('harvest');
+  worker.start();
+  await new Promise((r) => setTimeout(r, 260));
+  const duringPause = cycles;
+  assert.equal(duringPause, 0, 'pause ke dauran koi cycle nahi chali');
+  assert.equal(worker.isPaused(), true);
+  assert.equal(worker.stage, 'paused');
+  worker.resume();
+  await new Promise((r) => setTimeout(r, 400));
+  assert.ok(cycles > duringPause, 'resume ke baad cycles phir chalne lagi');
+  await worker.stop();
+});
+
+test('client: solo hold ke dauran claimFreshNumber NEW NUMBER tap nahi karta', async () => {
+  const client = new TelegramSlotClient({ slotId: 1, slotNo: 1, label: 'x', session: '' });
+  let clicked = 0;
+  client._getMessagesCachedOrFetchUnlocked = async () => [];
+  client._latestScreenUnlocked = async () => ({
+    message: { id: 1, date: 0, message: '', reply_markup: null },
+    text: 'panel',
+    buttons: ['NEW NUMBER'],
+    entries: [{ text: 'NEW NUMBER', button: { click: async () => { clicked += 1; } } }],
+  });
+
+  // Harvest ne solo le liya — worker side se call.
+  client._soloOwner = 'harvest';
+  client._soloBusy = true;
+
+  // Gate alag se test karte hain: harvest ke chalu rehte ye call wait karega,
+  // aur release hote hi SLOT_SOLO_HELD throw karega (click bilkul nahi hoga).
+  const pending = client.claimFreshNumber({ forceNew: true, timeoutMs: 5_000 });
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(clicked, 0, 'harvest chal raha hai to NEW NUMBER click nahi hua');
+  client._releaseSolo();
+  await assert.rejects(pending, (err) => err.code === 'SLOT_SOLO_HELD');
+  assert.equal(clicked, 0, 'release ke baad bhi purana worker call click nahi karta');
+  assert.equal(client._soloOwner, '');
+});
