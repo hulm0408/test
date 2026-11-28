@@ -12,6 +12,7 @@
 import {
   extractNumbersFromText,
   findNextPageButtonIndex,
+  isNextPageButton,
   parseHarvestPage,
 } from './number-harvest.js';
 
@@ -39,6 +40,28 @@ export function findActiveNumbersButtonIndex(buttons = []) {
     if (isActiveNumbersButton(list[i])) return i;
   }
   return -1;
+}
+
+// Screenshot-verified: panel me "TOTAL: 30148 · HOT: 1262 · PAGE 1/3015" aur
+// numbered list "+91 72758 01064" hoti hai. Ye signature screen ko pehchanne
+// ke liye use karte hain taaki purana WELCOME screen galti se na pakda jaye.
+export function looksLikeNumbersPage(text = '') {
+  const t = String(text || '');
+  if (!t) return false;
+  const hasPager = /\bPAGE\s*\d+\s*\/\s*\d+/i.test(t) || /\bTOTAL[:\s]/i.test(t);
+  const hasList = /\d+\s*\.\s*\+?91[\s-]*\d{4,5}/.test(t)
+    || (t.match(/\+?91[\s-]*[6-9]\d{4}[\s-]?\d{5}/g) || []).length >= 3;
+  return hasPager || hasList;
+}
+
+// Page indicator "1/3015" — progress aur last-page detection ke liye.
+export function parsePageIndicator(text = '') {
+  const m = String(text || '').match(/\b(?:PAGE\s*)?(\d{1,4})\s*\/\s*(\d{1,4})\b/i);
+  if (!m) return null;
+  const page = Number(m[1]);
+  const total = Number(m[2]);
+  if (!Number.isFinite(page) || !Number.isFinite(total) || total < 1) return null;
+  return { page, total, isLast: page >= total };
 }
 
 export class ActiveNumbersHarvester {
@@ -71,23 +94,49 @@ export class ActiveNumbersHarvester {
     this.abortRequested = true;
   }
 
-  async _currentScreen() {
+  async _currentScreen({ match = null } = {}) {
     // slotClient ke paas already screen reader hai (buttons + text + card).
     const client = this.slotClient;
     if (typeof client.readCurrentScreen === 'function') {
-      return client.readCurrentScreen();
+      return client.readCurrentScreen({ forceFetch: true, match });
     }
     // Fallback for older clients: use the internal helpers it exposes.
     if (typeof client._latestScreenUnlocked === 'function') {
-      return client._latestScreenUnlocked(6, { forceFetch: true });
+      return client._latestScreenUnlocked(6, { forceFetch: true, match });
     }
     throw new Error('slotClient me screen reader nahi mila');
   }
 
-  async _clickIndex(index) {
-    const screen = await this._currentScreen();
-    const entry = screen?.entries?.[index];
+  // Bot ko reply karne ka waqt do. Fixed sleep kaafi nahi tha — OTP bot 1-4s
+  // le leta hai, aur jaldi padhne par purana screen mil jata hai.
+  async _waitForScreen({ match = null, timeoutMs = null } = {}) {
+    const budget = Math.max(this.pageWaitMs, Number(timeoutMs) || this.pageWaitMs);
+    const deadline = Date.now() + budget;
+    let last = null;
+    for (;;) {
+      if (this._aborted()) return last;
+      last = await this._currentScreen({ match }).catch(() => null);
+      if (last && (!match || (() => { try { return Boolean(match(last)); } catch { return false; } })())) {
+        return last;
+      }
+      if (Date.now() >= deadline) return last;
+      await sleep(400);
+    }
+  }
+
+  // Cross-check: jo index humne compute kiya wo usi screen ke buttons ka hona
+  // chahiye. Purane welcome screen ke buttons par click karna hi wo bug tha.
+  async _clickIndex(index, { screen = null, expect = null, match = null } = {}) {
+    let sc = screen;
+    if (!sc) sc = match ? await this._waitForScreen({ match }) : await this._currentScreen();
+    const entry = sc?.entries?.[index];
     if (!entry) return { ok: false, reason: 'button-not-found' };
+    if (expect) {
+      const label = String(entry.text || '');
+      let ok = false;
+      try { ok = Boolean(expect(label)); } catch { ok = false; }
+      if (!ok) return { ok: false, reason: `label-mismatch:${label.slice(0, 40)}` };
+    }
     const res = await this.slotClient._safeClickButton(entry);
     return { ok: Boolean(res?.clicked), reason: res?.reason || '' };
   }
@@ -105,11 +154,17 @@ export class ActiveNumbersHarvester {
   }
 
   // Poora harvest: /start -> Active Numbers -> arrow ... -> save
+  //
+  // Screenshot-verified flow:
+  //   WELCOME screen: [FIND NUMBER] [SEARCH NUMBER] [ACTIVE NUMBERS] ...
+  //   numbers page : "TOTAL: 30148 · HOT: 1262 · PAGE 1/3015" + numbered list
+  //                  + [◀] [1/3015] [▶️] + [REFRESH] [BACK]
   async run({ sourceLabel = '' } = {}) {
     this.progress = { running: true, page: 0, fetched: 0, kept: 0, filtered: 0, done: false, error: '' };
     const pages = [];
     const seenNumbers = new Set();
     const seenSignatures = new Set();
+    let pageNo = 0;
 
     try {
       const started = await this._sendStart();
@@ -117,69 +172,168 @@ export class ActiveNumbersHarvester {
       await sleep(this.settleMs);
       if (this._aborted()) return this._finish(pages, sourceLabel, 'aborted');
 
-      // Step 1: "Active Numbers" button dhoondh kar click karo.
-      let screen = await this._currentScreen();
-      let activeIdx = findActiveNumbersButtonIndex(screen?.buttons || []);
-      if (activeIdx < 0) {
-        // Kuch bots pehle menu page dikhate hain — ek baar /start ke baad retry.
-        await sleep(this.pageWaitMs);
-        screen = await this._currentScreen();
-        activeIdx = findActiveNumbersButtonIndex(screen?.buttons || []);
+      // Step 1: WELCOME screen par "ACTIVE NUMBERS" button dhoondho.
+      // Yahan `match` zaroori hai: welcome screen bhi buttons wala hai, isliye
+      // "jis screen par ACTIVE NUMBERS button hai" wahi chahiye.
+      const hasActiveBtn = (sc) => findActiveNumbersButtonIndex(sc?.buttons || []) >= 0;
+      let screen = await this._waitForScreen({ match: hasActiveBtn });
+      if (!screen || findActiveNumbersButtonIndex(screen.buttons || []) < 0) {
+        // Ek aur /start — kabhi kabhi pehla message welcome na hokar purana
+        // panel hota hai (bot reload ke baad).
+        this.logger?.info?.('[Harvest] Active Numbers button nahi mila — /start dobara');
+        await this._sendStart();
+        await sleep(this.settleMs);
+        screen = await this._waitForScreen({ match: hasActiveBtn });
       }
-      if (activeIdx < 0) throw new Error('Active Numbers button nahi mila');
-      await this._clickIndex(activeIdx);
-      await sleep(this.pageWaitMs);
+      const activeIdx = findActiveNumbersButtonIndex(screen?.buttons || []);
+      if (activeIdx < 0) {
+        const seen = (screen?.buttons || []).join(' | ') || '(koi button nahi)';
+        throw new Error(`Active Numbers button nahi mila. Screen par ye buttons the: ${seen}`);
+      }
 
-      // Step 2: page-by-page padho, arrow se aage badho.
-      for (let pageNo = 1; pageNo <= this.maxPages; pageNo++) {
+      const isNumbers = (sc) => Boolean(sc) && (
+        looksLikeNumbersPage(sc.text) || findNextPageButtonIndex(sc.buttons || []) >= 0
+      );
+
+      // Step 2: ACTIVE NUMBERS click — agar numbers page na khule to dobara
+      // click karo (production me yahi fail hua tha: click hua par read me
+      // purana welcome screen aa gaya).
+      let current = null;
+      for (let attempt = 1; attempt <= 3 && !current; attempt++) {
+        await this._clickIndex(activeIdx, {
+          screen: attempt === 1 ? screen : null,
+          expect: isActiveNumbersButton,
+          match: attempt === 1 ? null : hasActiveBtn,
+        });
+        const got = await this._waitForScreen({ match: isNumbers });
+        if (isNumbers(got) && looksLikeNumbersPage(got.text)) { current = got; break; }
+        this.logger?.info?.(`[Harvest] ACTIVE NUMBERS click ke baad numbers page nahi mila (try ${attempt}/3)`);
+        await this._sendStart();
+        const again = await this._waitForScreen({ match: hasActiveBtn });
+        if (again) {
+          const idx = findActiveNumbersButtonIndex(again.buttons || []);
+          if (idx >= 0) {
+            await this._clickIndex(idx, { screen: again, expect: isActiveNumbersButton });
+          }
+        }
+        current = null;
+      }
+      if (!current) {
+        const seen = (await this._currentScreen().catch(() => null))?.buttons?.join(' | ') || '(koi button nahi)';
+        throw new Error(`numbers page khula hi nahi. Screen par ye buttons the: ${seen}`);
+      }
+
+      // Step 3: page-by-page padho, ▶️ se aage badho.
+      let stallStreak = 0;
+      let lastIndicator = null;
+      for (pageNo = 1; pageNo <= this.maxPages; pageNo++) {
         if (this._aborted()) break;
-        const current = await this._currentScreen();
-        if (!current) break;
+
+        // Stale screen (purana welcome) aa gaya to page parse karne se pehle
+        // dobara wait karo — warna 0 numbers wala page save ho jata hai.
+        if (!looksLikeNumbersPage(current.text || '') && findNextPageButtonIndex(current.buttons || []) < 0) {
+          const again = await this._waitForScreen({ match: isNumbers, timeoutMs: this.pageWaitMs * 2 });
+          if (isNumbers(again)) current = again;
+          else break;
+        }
 
         const parsed = parseHarvestPage(current.text || '', current.buttons || []);
-        // Loop guard: agar ek hi page baar baar aa raha hai to arrow kaam nahi
-        // kar raha — us page ka data le kar ruk jao, warna infinite loop.
-        const isRepeat = parsed.signature !== '' && seenSignatures.has(parsed.signature);
-        if (isRepeat) {
-          this.logger?.info?.(`[Harvest] page ${pageNo} repeat hua — arrow aage nahi badha, ruk raha hoon`);
+        const indicator = parsePageIndicator(current.text || '');
+
+        // Wahi page dobara = arrow aage nahi badha (bot slow / click miss).
+        // Page signature (numbers + buttons) compare karte hain: agar poora page
+        // identical hai to click kaam nahi kar raha — turant ruk jao, warna
+        // 3015 baar ek hi page save ho jayega.
+        const samePage = seenSignatures.has(parsed.signature) && parsed.numbers.length > 0;
+        const sameIndicator = lastIndicator && indicator && indicator.page === lastIndicator.page;
+        if (samePage || sameIndicator) stallStreak += 1;
+        else if (parsed.numbers.length === 0 && !indicator) stallStreak += 1;
+        else stallStreak = 0;
+
+        if (stallStreak >= 2) {
+          this.logger?.info?.(`[Harvest] page ${indicator?.page ?? pageNo} dobara aaya — arrow kaam nahi kar raha, ruk raha hoon`);
           break;
         }
-        seenSignatures.add(parsed.signature);
+        lastIndicator = indicator || lastIndicator;
+        if (parsed.signature) seenSignatures.add(parsed.signature);
 
-        for (const phone of parsed.numbers) {
-          if (!seenNumbers.has(phone)) seenNumbers.add(phone);
-        }
-        pages.push({ pageNo, numbers: parsed.numbers });
-        this.progress.page = pageNo;
+        const effectivePage = indicator ? indicator.page : pageNo;
+        for (const phone of parsed.numbers) seenNumbers.add(phone);
+        pages.push({ pageNo: effectivePage, numbers: parsed.numbers });
+
+        this.progress.page = effectivePage;
+        this.progress.totalPages = indicator?.total || 0;
         this.progress.fetched = seenNumbers.size;
         this.logger?.info?.(
-          `[Harvest] page ${pageNo}: ${parsed.numbers.length} numbers (total unique ${seenNumbers.size})`
+          `[Harvest] page ${effectivePage}${indicator ? `/${indicator.total}` : ''}: `
+          + `${parsed.numbers.length} numbers (unique ${seenNumbers.size})`
         );
 
-        // Koi number nahi mila + next button bhi nahi => list khatam.
-        if (!parsed.numbers.length && !parsed.hasNext) {
-          pages.pop();
-          this.progress.page = pageNo - 1;
-          break;
-        }
-        if (!parsed.hasNext) break; // last page (arrow gone)
+        // List khatam: page indicator last page par + koi next button nahi.
+        if (indicator?.isLast) break;
+        if (!parsed.numbers.length && !parsed.hasNext) break;
+        if (!parsed.hasNext) break;
 
-        const clicked = await this._clickIndex(parsed.nextIndex);
+        // Reset stall counter se pehle click karo.
+        const clicked = await this._clickIndex(parsed.nextIndex, {
+          screen: current, expect: (label) => isNextPageButton(label),
+        });
         if (!clicked.ok) {
-          this.logger?.info?.(`[Harvest] arrow click fail (${clicked.reason}) — page ${pageNo} par ruk raha hoon`);
+          this.logger?.info?.(`[Harvest] arrow click fail (${clicked.reason})`);
           break;
         }
-        await sleep(this.pageWaitMs);
+        // Agla page aane ka intezaar — page number badalne par hi aage badho.
+        const prevPage = indicator?.page ?? null;
+        const advanced = await this._waitForPageAdvance(prevPage, this.pageWaitMs * 2, parsed.signature);
+        if (!advanced) {
+          stallStreak += 1;
+          if (stallStreak >= 2) {
+            this.logger?.info?.('[Harvest] arrow ne page aage nahi badhaya — ruk raha hoon');
+            break;
+          }
+          await sleep(this.pageWaitMs);
+          current = await this._currentScreen();
+          if (!current) break;
+          continue;
+        }
+        stallStreak = 0;
+        current = advanced;
       }
 
       return this._finish(pages, sourceLabel, '');
     } catch (err) {
-      const msg = String(err?.message || err || 'harvest failed').slice(0, 180);
+      const msg = String(err?.message || err || 'harvest failed').slice(0, 220);
       this.progress.done = true;
       this.progress.running = false;
       this.progress.error = msg;
       this.logger?.warn?.(`[Harvest] ❌ ${msg}`);
       return { ok: false, error: msg, ...this.progress, pages: pages.length };
+    }
+  }
+
+  // Arrow click ke baad naya page aaya ya nahi — page indicator/text badalne par.
+  // Agla page aaya ya nahi — signature badalne par bhi aage badh jate hain
+  // (kuch bots page number text nahi badalte, sirf list badalte hain).
+  async _waitForPageAdvance(prevPage, timeoutMs, prevSignature = '') {
+    const deadline = Date.now() + Math.max(1_000, Number(timeoutMs) || 5_000);
+    for (;;) {
+      if (this._aborted()) return null;
+      const screen = await this._currentScreen().catch(() => null);
+      if (screen) {
+        const ind = parsePageIndicator(screen.text || '');
+        const sig = parseHarvestPage(screen.text || '', screen.buttons || []).signature;
+        if (!ind && !looksLikeNumbersPage(screen.text)) {
+          // purani (welcome) screen abhi bhi dikh rahi hai — wait karo
+        } else if (ind && prevPage != null && ind.page > prevPage) {
+          return screen;
+        } else if (!ind && looksLikeNumbersPage(screen.text) && sig && sig !== prevSignature) {
+          return screen;
+        } else if (ind && prevPage == null) {
+          return screen;
+        }
+      }
+      if (Date.now() >= deadline) return null;
+      await sleep(350);
     }
   }
 
