@@ -26,9 +26,20 @@ const DIGIT_RUN = /(?<![\d])(?:\+?91[\s-]*)?[6-9]\d{4}[\s-]?\d{5}(?!\d)/g;
 // Arrow buttons often carry an invisible variation selector (U+FE0F) or a
 // zero-width joiner, isliye pehle unhe strip karte hain — warna "➡️" match
 // nahi hota aur harvest pehle hi page par ruk jata hai.
-const stripInvisible = (text = '') => String(text || '')
-  .replace(/[\uFE0F\uFE0E\u200D\u200B]/g, '')
-  .trim();
+const stripInvisible = (text = '') =>
+  normalizeFancyText(String(text || ''))
+    .replace(/[\uFE0F\uFE0E\u200D\u200B]/g, '')
+    .trim();
+
+// Hathi bot ka kuch UI small-caps Unicode me aata hai: "ɴᴇᴡ ɴᴜᴍʙᴇʀ", "sᴍs ʜɪsᴛᴏʀʏ".
+// normalizeFancyText pehle usse ASCII bana deta hai, phir sab matchers chalte hain.
+// Ye helper har button-matcher me use hota hai.
+export const plainButtonText = (text = '') =>
+  stripInvisible(text)
+    .toLowerCase()
+    .replace(/[^a-z0-9\s/]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 
 const ARROWS = '➡▶►⏭⏩→➜»>';
 const NEXT_PATTERNS = [
@@ -75,7 +86,7 @@ export function extractNumbersFromText(text = '') {
 export function isNextPageButton(text = '') {
   const raw = stripInvisible(text);
   if (!raw) return false;
-  const plain = raw.toLowerCase().replace(/\s+/g, ' ').trim();
+  const plain = plainButtonText(text);
   for (const re of IGNORE_PATTERNS) {
     if (re.test(plain)) return false;
   }
@@ -84,12 +95,26 @@ export function isNextPageButton(text = '') {
 
 // "Search Number" / "Find Numbers" / "Get Numbers" — OTP try flow ka button.
 export function isSearchNumberButton(text = '') {
-  const plain = String(text || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  const plain = plainButtonText(text);
   if (!plain) return false;
   if (/\b(active|live|all)\s*numbers?\b/.test(plain)) return false;
   if (/\b(new|change|another)\s+number\b/.test(plain)) return false;
   return /\b(search|find|get|show|my|your|enter|type)\s+numbers?\b/.test(plain)
     || /\bnumbers?\s*(search|find|lookup)\b/.test(plain);
+}
+
+// "BACK" / "🔙 BACK" — galat panel se welcome par lautne ke liye.
+export function isBackButton(text = '') {
+  const plain = plainButtonText(text);
+  return /^\s*(back|wapas|pichhe|previous)\b/.test(plain) || /\bback\b/.test(plain) && plain.length <= 12;
+}
+
+export function findBackButtonIndex(buttons = []) {
+  const list = Array.isArray(buttons) ? buttons : [];
+  for (let i = 0; i < list.length; i++) {
+    if (isBackButton(list[i])) return i;
+  }
+  return -1;
 }
 
 export function findNextPageButtonIndex(buttons = []) {

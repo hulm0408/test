@@ -13,7 +13,10 @@ import {
   extractNumbersFromText,
   findNextPageButtonIndex,
   isNextPageButton,
+  isBackButton,
+  findBackButtonIndex,
   parseHarvestPage,
+  plainButtonText,
 } from './number-harvest.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, Number(ms) || 0)));
@@ -27,10 +30,14 @@ const ACTIVE_PATTERNS = [
 ];
 
 export function isActiveNumbersButton(text = '') {
-  const plain = String(text || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  // Buttons small-caps Unicode me bhi aate hain ("ᴀᴄᴛɪᴠᴇ ɴᴜᴍʙᴇʀs") — plainButtonText
+  // usse ASCII bana deta hai, isliye regex ASCII par hi kaam karte hain.
+  const plain = plainButtonText(text);
   if (!plain) return false;
   if (/\b(new|change|another)\s+number\b/.test(plain)) return false;
   if (/\b(find|search|get|show)\s+number\b/.test(plain)) return false;
+  // "WATCH SMS LIVE" me "live" hai — numbers ka button nahi hai.
+  if (/\b(sms|otp|history|watch)\b/.test(plain)) return false;
   return ACTIVE_PATTERNS.some((re) => re.test(plain));
 }
 
@@ -70,7 +77,7 @@ export class ActiveNumbersHarvester {
     slotClient,
     logger = console,
     pageWaitMs = 2_500,
-    maxPages = 500,
+    maxPages = 5000,
     settleMs = 1_200,
     shouldAbort = null,
   } = {}) {
@@ -78,11 +85,12 @@ export class ActiveNumbersHarvester {
     this.slotClient = slotClient;
     this.logger = logger;
     this.pageWaitMs = Math.max(500, Number(pageWaitMs) || 2_500);
-    this.maxPages = Math.max(1, Number(maxPages) || 500);
+    this.maxPages = Math.max(1, Number(maxPages) || 5000);
     this.settleMs = Math.max(200, Number(settleMs) || 1_200);
     this._shouldAbort = shouldAbort;
     this.abortRequested = false;
-    this.progress = { running: false, page: 0, fetched: 0, kept: 0, filtered: 0, done: false, error: '' };
+    this.lastSeenButtons = [];
+    this.progress = { running: false, page: 0, totalPages: 0, fetched: 0, kept: 0, filtered: 0, done: false, error: '' };
   }
 
   _aborted() {
@@ -141,6 +149,55 @@ export class ActiveNumbersHarvester {
     return { ok: Boolean(res?.clicked), reason: res?.reason || '' };
   }
 
+  // Telegram flood-wait / network blip par ek click fail hone se poora 2-ghante
+  // ka harvest nahi rukna chahiye — retry with backoff.
+  async _clickWithRetry(index, opts = {}, { attempts = 3 } = {}) {
+    let last = { ok: false, reason: 'no-attempt' };
+    for (let i = 1; i <= attempts; i++) {
+      if (this._aborted()) return { ok: false, reason: 'aborted' };
+      last = await this._clickIndex(index, opts).catch((err) => ({ ok: false, reason: String(err?.message || err) }));
+      if (last.ok) return last;
+      if (i < attempts) await sleep(1_200 * i);
+    }
+    return last;
+  }
+
+  // Harvest beech me toota (session drop / panel badal gaya) to numbers page
+  // dobara kholo aur `targetPage` tak arrow se fast-forward karo — taaki poora
+  // list phir se shuru na karna pade.
+  async _resumeTo(targetPage, hasActiveBtn, isNumbers) {
+    if (this._aborted()) return null;
+    this.logger?.info?.(`[Harvest] resume try — page ${targetPage} tak fast-forward`);
+    let screen = await this._waitForScreen({ match: hasActiveBtn, timeoutMs: this.pageWaitMs });
+    if (!screen) screen = await this._recoverToWelcome(hasActiveBtn);
+    const idx = findActiveNumbersButtonIndex(screen?.buttons || []);
+    if (idx < 0) return null;
+    await this._clickWithRetry(idx, { screen, expect: isActiveNumbersButton });
+    let current = await this._waitForScreen({ match: isNumbers, timeoutMs: this.pageWaitMs * 2 });
+    if (!isNumbers(current)) return null;
+
+    let hops = 0;
+    const hopLimit = this.maxPages + 50;
+    for (;;) {
+      if (this._aborted()) return null;
+      const ind = parsePageIndicator(current?.text || '');
+      if (!ind || ind.page >= targetPage) return current;
+      const nextIdx = findNextPageButtonIndex(current.buttons || []);
+      if (nextIdx < 0) return current;
+      if (++hops > hopLimit) return null;
+      const clicked = await this._clickWithRetry(nextIdx, { screen: current, expect: (l) => isNextPageButton(l) });
+      if (!clicked.ok) return null;
+      const advanced = await this._waitForPageAdvance(ind.page, this.pageWaitMs * 2,
+        parseHarvestPage(current.text || '', current.buttons || []).signature);
+      if (!advanced) return null; // arrow dead — caller break kar dega
+      current = advanced;
+      if (hops % 50 === 0) {
+        this.progress.page = parsePageIndicator(current.text || '')?.page || this.progress.page;
+        this.logger?.info?.(`[Harvest] fast-forward: page ${this.progress.page}`);
+      }
+    }
+  }
+
   async _sendStart() {
     if (typeof this.slotClient._sendStartUnlocked === 'function') {
       await this.slotClient._sendStartUnlocked();
@@ -153,6 +210,31 @@ export class ActiveNumbersHarvester {
     return false;
   }
 
+  // Bot kabhi welcome par nahi hota — kisi purane panel me atka rehta hai
+  // (production me: "ɴᴇᴡ ɴᴜᴍʙᴇʀ | ʀᴇꜰʀᴇsʜ | sᴍs ʜɪsᴛᴏʀʏ | ᴡᴀᴛᴄʜ sᴍs ʟɪᴠᴇ | ʙᴀᴄᴋ").
+  // Us panel me BACK dabao, aur '/start' bhi bhejo — jab tak ACTIVE NUMBERS na mile.
+  async _recoverToWelcome(hasActiveBtn, { rounds = 4 } = {}) {
+    for (let i = 1; i <= rounds; i++) {
+      if (this._aborted()) return null;
+      const screen = await this._currentScreen().catch(() => null);
+      const buttons = screen?.buttons || [];
+      if (buttons.length) this.lastSeenButtons = buttons;
+      const backIdx = findBackButtonIndex(buttons);
+      if (backIdx >= 0) {
+        this.logger?.info?.(`[Harvest] galat panel — BACK dabaya (${buttons.join(' | ').slice(0, 90)})`);
+        await this._clickIndex(backIdx, { screen, expect: isBackButton });
+      } else {
+        this.logger?.info?.(`[Harvest] galat panel — /start dobara (${buttons.join(' | ').slice(0, 90)})`);
+        await this._sendStart();
+      }
+      await sleep(this.settleMs);
+      const found = await this._waitForScreen({ match: hasActiveBtn, timeoutMs: this.pageWaitMs });
+      if (found?.buttons?.length) this.lastSeenButtons = found.buttons;
+      if (found && findActiveNumbersButtonIndex(found.buttons || []) >= 0) return found;
+    }
+    return null;
+  }
+
   // Poora harvest: /start -> Active Numbers -> arrow ... -> save
   //
   // Screenshot-verified flow:
@@ -160,7 +242,7 @@ export class ActiveNumbersHarvester {
   //   numbers page : "TOTAL: 30148 · HOT: 1262 · PAGE 1/3015" + numbered list
   //                  + [◀] [1/3015] [▶️] + [REFRESH] [BACK]
   async run({ sourceLabel = '' } = {}) {
-    this.progress = { running: true, page: 0, fetched: 0, kept: 0, filtered: 0, done: false, error: '' };
+    this.progress = { running: true, page: 0, totalPages: 0, fetched: 0, kept: 0, filtered: 0, done: false, error: '' };
     const pages = [];
     const seenNumbers = new Set();
     const seenSignatures = new Set();
@@ -178,17 +260,17 @@ export class ActiveNumbersHarvester {
       const hasActiveBtn = (sc) => findActiveNumbersButtonIndex(sc?.buttons || []) >= 0;
       let screen = await this._waitForScreen({ match: hasActiveBtn });
       if (!screen || findActiveNumbersButtonIndex(screen.buttons || []) < 0) {
-        // Ek aur /start — kabhi kabhi pehla message welcome na hokar purana
-        // panel hota hai (bot reload ke baad).
-        this.logger?.info?.('[Harvest] Active Numbers button nahi mila — /start dobara');
-        await this._sendStart();
-        await sleep(this.settleMs);
-        screen = await this._waitForScreen({ match: hasActiveBtn });
+        // Bot kisi purane panel me atka ho sakta hai — BACK + /start se
+        // welcome par wapas lao, phir button dhoondho.
+        screen = await this._recoverToWelcome(hasActiveBtn);
       }
       const activeIdx = findActiveNumbersButtonIndex(screen?.buttons || []);
       if (activeIdx < 0) {
-        const seen = (screen?.buttons || []).join(' | ') || '(koi button nahi)';
-        throw new Error(`Active Numbers button nahi mila. Screen par ye buttons the: ${seen}`);
+        const seen = (screen?.buttons || this.lastSeenButtons || []).join(' | ') || '(koi button nahi)';
+        throw new Error(
+          'Active Numbers button nahi mila (BACK + /start ke baad bhi). '
+          + `Screen par ye buttons the: ${seen}`,
+        );
       }
 
       const isNumbers = (sc) => Boolean(sc) && (
@@ -258,8 +340,18 @@ export class ActiveNumbersHarvester {
         if (parsed.signature) seenSignatures.add(parsed.signature);
 
         const effectivePage = indicator ? indicator.page : pageNo;
-        for (const phone of parsed.numbers) seenNumbers.add(phone);
+        const freshPhones = parsed.numbers.filter((phone) => !seenNumbers.has(phone));
+        for (const phone of freshPhones) seenNumbers.add(phone);
         pages.push({ pageNo: effectivePage, numbers: parsed.numbers });
+
+        // INCREMENTAL SAVE: 3015 pages ~1-2 ghante lete hain. Agar beech me
+        // network/session toota, to jo pages padh liye wo DB me already honge.
+        // Har page turant save karte hain (dupes SQL upsert se handle hote hain).
+        if (freshPhones.length) {
+          const partial = this.db.saveHarvestedNumbers(freshPhones, { sourceLabel });
+          this.progress.kept = (this.progress.kept || 0) + (partial.kept || 0);
+          this.progress.filtered = (this.progress.filtered || 0) + (partial.filtered || 0);
+        }
 
         this.progress.page = effectivePage;
         this.progress.totalPages = indicator?.total || 0;
@@ -275,12 +367,16 @@ export class ActiveNumbersHarvester {
         if (!parsed.hasNext) break;
 
         // Reset stall counter se pehle click karo.
-        const clicked = await this._clickIndex(parsed.nextIndex, {
+        const clicked = await this._clickWithRetry(parsed.nextIndex, {
           screen: current, expect: (label) => isNextPageButton(label),
         });
         if (!clicked.ok) {
           this.logger?.info?.(`[Harvest] arrow click fail (${clicked.reason})`);
-          break;
+          // Ek resume try — session blip ho sakta hai.
+          const resumed = await this._resumeTo(effectivePage + 1, hasActiveBtn, isNumbers);
+          if (!resumed) break;
+          current = resumed;
+          continue;
         }
         // Agla page aane ka intezaar — page number badalne par hi aage badho.
         const prevPage = indicator?.page ?? null;
@@ -288,8 +384,16 @@ export class ActiveNumbersHarvester {
         if (!advanced) {
           stallStreak += 1;
           if (stallStreak >= 2) {
-            this.logger?.info?.('[Harvest] arrow ne page aage nahi badhaya — ruk raha hoon');
-            break;
+            this.logger?.info?.('[Harvest] arrow ne page aage nahi badhaya — resume try');
+            // Aakhri koshish: numbers page dobara kholo aur aage fast-forward.
+            const resumed = await this._resumeTo(effectivePage + 1, hasActiveBtn, isNumbers);
+            if (!resumed) {
+              this.logger?.info?.('[Harvest] resume bhi fail — jitne pages mile wo save hain, ruk raha hoon');
+              break;
+            }
+            stallStreak = 0;
+            current = resumed;
+            continue;
           }
           await sleep(this.pageWaitMs);
           current = await this._currentScreen();
@@ -348,11 +452,14 @@ export class ActiveNumbersHarvester {
       }
     }
 
-    // Step 3: cooldown filter + save. `saveHarvestedNumbers` khud hi
-    // isPhoneBlocked dekhta hai, isliye filter DB me persist hota hai.
-    const saved = all.length
-      ? this.db.saveHarvestedNumbers(all, { sourceLabel })
-      : { saved: 0, kept: 0, filtered: 0, total: 0 };
+    // Pages already incrementally save ho chuke hain (loop ke andar). Yahan
+    // sirf totals recompute karte hain — dobara save karne se `harvested_at`
+    // reset ho jata aur kept/filtered double count hote.
+    let saved = { saved: 0, kept: this.progress.kept || 0, filtered: this.progress.filtered || 0, total: 0 };
+    try {
+      const summary = typeof this.db.getHarvestSummary === 'function' ? this.db.getHarvestSummary() : null;
+      if (summary) saved = { ...saved, total: Number(summary.total || 0) };
+    } catch { /* totals best-effort */ }
 
     this.progress.done = true;
     this.progress.running = false;

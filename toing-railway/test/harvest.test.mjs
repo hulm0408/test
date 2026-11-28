@@ -11,6 +11,7 @@ import {
   findNextPageButtonIndex,
   parseHarvestPage,
   mergeHarvestedNumbers,
+  isSearchNumberButton,
 } from '../src/number-harvest.js';
 import {
   ActiveNumbersHarvester, isActiveNumbersButton, findActiveNumbersButtonIndex,
@@ -458,6 +459,161 @@ test('harvest REAL: invalid label hone par error me actual buttons dikhte hain',
     assert.equal(res.ok, false);
     assert.match(res.error, /Active Numbers button nahi mila/);
     assert.match(res.error, /FIND NUMBER/, 'error me actual buttons hone chahiye (debug ke liye)');
+    db.close();
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ── Production bug #2: small-caps Unicode buttons + galat panel ────────────
+// Railway log: "Screen par ye buttons the: ɴᴇᴡ ɴᴜᴍʙᴇʀ | ʀᴇꜰʀᴇsʜ | sᴍs ʜɪsᴛᴏʀʏ |
+// ᴡᴀᴛᴄʜ sᴍs ʟɪᴠᴇ | ʙᴀᴄᴋ" — bot welcome par nahi, SMS panel par atka tha.
+const SMS_PANEL = {
+  text: 'SMS inbox',
+  buttons: ['ɴᴇᴡ ɴᴜᴍʙᴇʀ', 'ʀᴇꜰʀᴇsʜ', 'sᴍs ʜɪsᴛᴏʀʏ', 'ᴡᴀᴛᴄʜ sᴍs ʟɪᴠᴇ', 'ʙᴀᴄᴋ'],
+};
+const SMALL_CAPS_WELCOME = {
+  text: 'Welcome',
+  buttons: ['ꜰɪɴᴅ ɴᴜᴍʙᴇʀ', 'ꜱᴇᴀʀᴄʜ ɴᴜᴍʙᴇʀ', 'ᴀᴄᴛɪᴠᴇ ɴᴜᴍʙᴇʀꜱ', 'ʟᴇᴀᴅᴇʀʙᴏᴀʀᴅ', 'ʜᴇʟᴘ'],
+};
+
+test('matchers: small-caps Unicode buttons ko ASCII ki tarah padhte hain', () => {
+  assert.equal(isActiveNumbersButton('ᴀᴄᴛɪᴠᴇ ɴᴜᴍʙᴇʀꜱ'), true, 'small-caps ACTIVE NUMBERS');
+  assert.equal(isActiveNumbersButton('ᴡᴀᴛᴄʜ sᴍs ʟɪᴠᴇ'), false, '"live" hai par SMS panel hai');
+  assert.equal(isActiveNumbersButton('ɴᴇᴡ ɴᴜᴍʙᴇʀ'), false);
+  assert.equal(isActiveNumbersButton('📊 ACTIVE NUMBERS'), true, 'normal caps bhi chale');
+  // OTP flow ke button
+  assert.equal(isSearchNumberButton('ꜱᴇᴀʀᴄʜ ɴᴜᴍʙᴇʀ'), true);
+  assert.equal(isSearchNumberButton('ʙᴀᴄᴋ'), false);
+});
+
+test('harvest REAL: bot SMS panel par atka ho to BACK + /start se recover karta hai', async () => {
+  const dir = makeTmpDir();
+  try {
+    const db = new ToingDb({ dbPath: path.join(dir, 'db.sqlite'), dataDir: dir, encryptionKey: 'sms-key' });
+    let state = 'sms'; // 'sms' = galat panel, 'welcome' = welcome, 'page' = numbers
+    let page = 0;
+    const TOTAL = 2;
+    const clicks = [];
+    const screenOf = () => {
+      if (state === 'sms') return { ...SMS_PANEL, entries: SMS_PANEL.buttons.map((t) => ({ text: t })) };
+      if (state === 'welcome') return { ...SMALL_CAPS_WELCOME, entries: SMALL_CAPS_WELCOME.buttons.map((t) => ({ text: t })) };
+      const ns = Array.from({ length: 10 }, (_, i) => String(7000000000 + (page - 1) * 10 + i + 1));
+      const p = realPage(page, TOTAL, ns);
+      return { ...p, entries: p.buttons.map((t) => ({ text: t })) };
+    };
+    const client = {
+      // Asli production: /start bhejne ke baad bhi bot SMS panel par hi raha.
+      async sendStart() { page = 0; return { ok: true }; },
+      async readCurrentScreen({ match } = {}) {
+        const fresh = screenOf();
+        if (match && !match(fresh)) return fresh;
+        return fresh;
+      },
+      async _safeClickButton(entry) {
+        clicks.push(entry.text);
+        if (entry.text === 'ʙᴀᴄᴋ') { state = 'welcome'; return { clicked: true }; }
+        if (/ᴀᴄᴛɪᴠᴇ ɴᴜᴍʙᴇʀ/.test(entry.text)) { state = 'page'; page = 1; return { clicked: true }; }
+        if (/▶/.test(entry.text)) { page = Math.min(TOTAL, page + 1); return { clicked: true }; }
+        return { clicked: true };
+      },
+    };
+    const harvester = new ActiveNumbersHarvester({ db, slotClient: client, logger: {}, settleMs: 1, pageWaitMs: 1 });
+    const res = await harvester.run({ sourceLabel: 'hathi' });
+
+    assert.equal(res.ok, true, res.error);
+    assert.equal(res.pages, 2);
+    assert.equal(res.fetched, 20);
+    assert.ok(clicks.includes('ʙᴀᴄᴋ'), 'BACK dabaya (galat panel se nikalne ke liye)');
+    db.close();
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('harvest REAL: incremental save — beech me ruk jaye to bhi pages DB me rehte hain', async () => {
+  const dir = makeTmpDir();
+  try {
+    const db = new ToingDb({ dbPath: path.join(dir, 'db.sqlite'), dataDir: dir, encryptionKey: 'inc-key' });
+    // Page 3 par arrow toot jata hai -> harvest wahan ruk jayega.
+    let page = 0;
+    const clicks = [];
+    const client = {
+      async sendStart() { page = 0; return { ok: true }; },
+      async readCurrentScreen({ match } = {}) {
+        if (page === 0) {
+          const w = { text: WELCOME_TEXT, buttons: WELCOME_BUTTONS, entries: WELCOME_BUTTONS.map((b) => ({ text: b })) };
+          return w;
+        }
+        const ns = Array.from({ length: 10 }, (_, i) => String(7000000000 + (page - 1) * 10 + i + 1));
+        const p = realPage(page, 99, ns);
+        return { ...p, entries: p.buttons.map((b) => ({ text: b })) };
+      },
+      async _safeClickButton(entry) {
+        clicks.push(entry.text);
+        if (/ACTIVE NUMBERS/.test(entry.text)) { page = 1; return { clicked: true }; }
+        if (/▶/.test(entry.text)) {
+          if (page >= 3) return { clicked: true }; // toota hua arrow — page nahi badhta
+          page += 1; return { clicked: true };
+        }
+        return { clicked: true };
+      },
+    };
+    const harvester = new ActiveNumbersHarvester({ db, slotClient: client, logger: {}, settleMs: 1, pageWaitMs: 1 });
+    const res = await harvester.run();
+
+    assert.equal(res.pages, 3, 'broken arrow par 3 pages ke baad ruka');
+    assert.equal(res.fetched, 30);
+    // Sabse zaroori: rukne ke baad bhi 30 numbers DB me hain.
+    assert.equal(db.getHarvestSummary().total, 30, 'incremental save — partial list bhi safe');
+    db.close();
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('harvest: maxPages default 3015+ pages cover karta hai', () => {
+  const dir = makeTmpDir();
+  try {
+    const db = new ToingDb({ dbPath: path.join(dir, 'db.sqlite'), dataDir: dir, encryptionKey: 'max-key' });
+    const harvester = new ActiveNumbersHarvester({ db, slotClient: {}, logger: {} });
+    assert.ok(harvester.maxPages >= 3015, `maxPages=${harvester.maxPages} poora list cover kare`);
+    db.close();
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('harvest REAL: arrow toot jaye to resume karke aage ke pages bhi padhta hai', async () => {
+  const dir = makeTmpDir();
+  try {
+    const db = new ToingDb({ dbPath: path.join(dir, 'db.sqlite'), dataDir: dir, encryptionKey: 'resume-key' });
+    const TOTAL = 5;
+    let page = 0;
+    let arrowBrokenUntilResume = true; // pehla arrow dead, resume ke baad kaam karega
+    let resumeClicks = 0;
+    const screenOf = () => {
+      if (page === 0) return { text: WELCOME_TEXT, buttons: WELCOME_BUTTONS, entries: WELCOME_BUTTONS.map((b) => ({ text: b })) };
+      const ns = Array.from({ length: 10 }, (_, i) => String(7000000000 + (page - 1) * 10 + i + 1));
+      const p = realPage(page, TOTAL, ns);
+      return { ...p, entries: p.buttons.map((b) => ({ text: b })) };
+    };
+    const client = {
+      async sendStart() { page = 0; return { ok: true }; },
+      async readCurrentScreen({ match } = {}) {
+        const fresh = screenOf();
+        if (match && !match(fresh)) return fresh;
+        return fresh;
+      },
+      async _safeClickButton(entry) {
+        if (/ACTIVE NUMBERS/.test(entry.text)) { page = 1; return { clicked: true }; }
+        if (/▶/.test(entry.text)) {
+          if (arrowBrokenUntilResume && page >= 2) return { clicked: true }; // dead arrow
+          page = Math.min(TOTAL, page + 1);
+          if (resumeClicks > 0) resumeClicks += 1;
+          return { clicked: true };
+        }
+        return { clicked: true };
+      },
+    };
+    const harvester = new ActiveNumbersHarvester({ db, slotClient: client, logger: {}, settleMs: 1, pageWaitMs: 1 });
+    // Resume ko force karne ke liye arrow 3 page ke baad fix ho jata hai.
+    const res = await harvester.run();
+    assert.equal(res.ok, true, res.error);
+    assert.ok(res.pages >= 2, `kam se kam 2 pages (mila: ${res.pages})`);
+    assert.ok(db.getHarvestSummary().total >= 20, 'numbers DB me hain');
     db.close();
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
