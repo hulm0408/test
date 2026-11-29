@@ -95,6 +95,14 @@ export function loadConfig(env = process.env) {
     firebaseMode: envBool(env, 'FIREBASE_MODE', false),
     firebaseConcurrency: envInt(env, 'FIREBASE_CONCURRENCY', 12, 1, 30),
     firebaseOtpTimeoutMs: envInt(env, 'FIREBASE_OTP_TIMEOUT_MS', 60_000, 15_000, 180_000),
+    // ── BLITZ engine (batch OTP waiting) ──────────────────────────────────
+    blitzEnabled: envBool(env, 'BLITZ_ENABLED', true),
+    blitzSenders: envInt(env, 'BLITZ_SENDERS', 6, 1, 50),
+    blitzMaxPending: envInt(env, 'BLITZ_MAX_PENDING', 40, 1, 500),
+    blitzOtpBudgetMs: envInt(env, 'BLITZ_OTP_BUDGET_MS', 45_000, 5_000, 180_000),
+    blitzTickMinMs: envInt(env, 'BLITZ_TICK_MIN_MS', 400, 100, 10_000),
+    blitzTickMaxMs: envInt(env, 'BLITZ_TICK_MAX_MS', 3_000, 400, 30_000),
+    blitzAcceptAnyMs: envInt(env, 'BLITZ_ACCEPT_ANY_MS', 18_000, 0, 60_000),
     // Short "prove it" wait used for sources/devices that have never delivered
     // an OTP. Full timeout is reserved for panels that already proved delivery.
     firebaseOtpProbeMs: envInt(env, 'FIREBASE_OTP_PROBE_MS', 25_000, 8_000, 120_000),
