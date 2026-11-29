@@ -395,6 +395,15 @@ export class RegistrationFactory {
   // ── STAGE 1: PROBE — check_mobile se mode decide ─────────────────────────
   async _probeWorker(workerNo) {
     while (!this._aborted()) {
+      // BACKPRESSURE: pehle production me probe workers send queue me
+      // "❔ unknown <phone> → send queue" dozens per second daal rahe the
+      // jabki FACTORY_SEND_WORKERS=6. Queue phool kar receive backlog bana
+      // deta tha. Ab pipeline bhara ho to probe ruk jata hai.
+      const cfgP = this.getRuntimeConfig();
+      const maxPendingP = clamp(cfgP.factoryMaxPending ?? 60, 1, 2_000);
+      const inFlight = this.queues.send.size + this.queues.receive.size + this.queues.verify.size;
+      if (inFlight >= maxPendingP) { await sleep(250); continue; }
+
       const candidate = this.stock.take();
       if (!candidate) {
         // Stock khali — thoda ruk ke phir dekho (stock loop bhar dega)
@@ -404,21 +413,38 @@ export class RegistrationFactory {
       const phone = candidate.phone;
       this._setActivity(phone, STAGES.PROBING, { detail: String(candidate.deviceId || '') });
       try {
-        const res = await this.toingClient.checkMobile(phone, { shouldAbort: () => this._aborted() });
+        // 3 tries — check_mobile network blip par number chhodna bewakoofi hai
+        let res = null;
+        for (let tryNo = 1; tryNo <= 3; tryNo++) {
+          res = await this.toingClient.checkMobile(phone, { shouldAbort: () => this._aborted() });
+          if (res?.aborted || this._aborted()) break;
+          if (res?.ok && typeof res.registered === 'boolean') break;
+          if (tryNo < 3) await sleep(400 * tryNo);
+        }
         if (res?.aborted || this._aborted()) { this._drop(phone); continue; }
         this.stats.probed += 1;
 
         // ⚠️ YHAN WO BUG THA: registered === true par skip karna.
         // Ab dono case aage badhte hain — bas mode alag hota hai.
+        //
+        // `check_mobile` ka uncertain result (network/timeout/5xx) FAIL nahi
+        // hai. Production logs me har number "❔ unknown" aa raha tha — matlab
+        // har probe fail ho raha tha aur otp_timeout hota tha. Ab 3 tries,
+        // aur phir bhi uncertain ho to bhi send_otp try hota hai (mode unknown
+        // = pehle signup, verify fail par login retry).
         let mode = 'signup';
         if (res?.ok && res.registered === true) mode = 'login';
         else if (!res?.ok || res.registered !== false) {
-          // check_mobile uncertain — send_otp se pata chal jayega (skip nahi)
           mode = 'unknown';
+          this.stats.probeUncertain = (this.stats.probeUncertain || 0) + 1;
         }
 
         if (mode === 'login') this.stats.existingLogin += 1;
         else if (mode === 'signup') this.stats.freshSignup += 1;
+        else if (mode === 'unknown') {
+          // check_mobile ka jawab nahi mila — phir bhi aage badho
+          this.stats.freshSignup += 0;
+        }
 
         this.queues.send.push({ ...candidate, mode, toingKey: res?.key || '' });
         this._setActivity(phone, STAGES.QUEUED, { mode, detail: mode });
@@ -506,7 +532,11 @@ export class RegistrationFactory {
           sendDeviceId: sendRes.deviceId || '',
           watermark,
           sentAt: Date.now(),
-          deadline: Date.now() + clamp(cfg.factoryOtpBudgetMs ?? 45_000, 3_000, 180_000),
+          // Deadline pehle POLL par set hota hai (neeche _pollGroup me).
+          // Pehle enqueue ke waqt set hota tha — queue me 60 tickets pade rehne
+          // par 45s baad sab dead ho jate the bina ek poll ke.
+          deadline: 0,
+          enqueuedAt: Date.now(),
           polls: 0,
           rejectedCodes: new Set(),
         };
@@ -533,6 +563,7 @@ export class RegistrationFactory {
 
   // ── STAGE 3: RECEIVE — ek batch poll me SAARE tickets ───────────────────
   async _receiveWorker(workerNo) {
+    const cfg = this.getRuntimeConfig();
     while (!this._aborted()) {
       const now = Date.now();
       const all = this.queues.receive.items;
@@ -540,8 +571,14 @@ export class RegistrationFactory {
 
       // Timeout waale nikaal do
       const alive = [];
+      const hardCapMs = clamp(cfg.factoryQueueHardCapMs ?? 300_000, 30_000, 900_000);
       for (const t of all) {
-        if (now >= t.deadline) this._onTimeout(t);
+        // Deadline sirf tab lagu jab ticket ka pehla poll ho chuka ho.
+        // Queue me intezaar karna timeout nahi hai — warna backlog khud ko
+        // maar deta hai. Sirf ek badi hard cap (5 min) rakhi hai.
+        const started = t.deadline > 0;
+        const expired = started ? now >= t.deadline : now - (t.enqueuedAt || now) >= hardCapMs;
+        if (expired) this._onTimeout(t);
         else alive.push(t);
       }
       this.queues.receive.items = alive;
@@ -555,58 +592,91 @@ export class RegistrationFactory {
         groups.get(key).tickets.push(t);
       }
 
-      for (const { source, tickets } of groups.values()) {
+      // Multi-source: groups ko parallel chalao (ek slow panel doosre ko na roke)
+      const groupList = [...groups.values()];
+      await Promise.all(groupList.map(async ({ source, tickets }) => {
         if (this._aborted()) return;
         try {
           await this._pollGroup(source, tickets);
         } catch (err) {
           this._log('error', `receive: ${String(err?.message || err).slice(0, 90)}`);
         }
-      }
-      await sleep(this.poller.ms);
+      }));
+      // Tick ka intezaar — panel latency se seekha hua
+      if (Date.now() < (this._nextPollAt || 0)) await sleep(Math.min(800, this._nextPollAt - Date.now()));
+      this._nextPollAt = Date.now() + this.poller.ms;
     }
   }
 
+  // POLL BUDGET: ek hi poll se SAARE tickets check karo, parallel.
+  // Pehle ye loop ticket-by-ticket `await` karta tha — 60 pending tickets aur
+  // 1-2s per Firebase fetch ka matlab aakhri ticket ka deadline nikal jata tha,
+  // isliye logs me 60 numbers ek hi second me `(0 polls)` timeout ho gaye.
   async _pollGroup(source, tickets) {
     const cfg = this.getRuntimeConfig();
     const acceptAnyAfterMs = clamp(cfg.factoryAcceptAnyMs ?? 18_000, 0, 60_000);
+    const perTicketTimeout = clamp(cfg.factoryPollTicketMs ?? 4_000, 500, 30_000);
+    const maxParallel = clamp(cfg.factoryPollParallel ?? 20, 1, 100);
 
-    for (const ticket of tickets) {
-      if (this._aborted()) return;
-      if (Date.now() >= ticket.deadline) continue;
-      ticket.polls += 1;
-      this._setActivity(ticket.phone, STAGES.RECEIVING, {
-        mode: ticket.mode, detail: `${ticket.polls} polls`,
-      });
+    // Round-robin: har round me sabse purane tickets pehle
+    const queue = [...tickets].sort((a, b) => a.sentAt - b.sentAt);
 
-      const res = await this.waitForOtpCode(source, ticket.phone, {
-        deviceIds: [ticket.deviceId, ticket.sendDeviceId].filter(Boolean),
-        exclude: ticket.watermark,
-        rejectedCodes: ticket.rejectedCodes,
-        waitMs: 0,
-        timeoutMs: Math.max(1_500, ticket.deadline - Date.now()),
-        pollMs: this.poller.ms,
-        acceptAnyAfterMs,
-        sinceTs: ticket.sentAt - 15_000,
-        shouldAbort: () => this._aborted(),
-        fetchImpl: this.fetchImpl,
-      });
+    while (queue.length && !this._aborted()) {
+      const batch = queue.splice(0, maxParallel);
+      const now = Date.now();
+      const live = [];
+      for (const ticket of batch) {
+        // deadline 0 = pehla poll baaki hai (receive loop timeout handle karta hai)
+        if (ticket.deadline && now >= ticket.deadline) continue;
+        live.push(ticket);
+      }
+      if (!live.length) break;
 
-      if (res?.aborted || this._aborted()) return;
-      if (!res?.ok || !/^\d{6}$/.test(String(res.code || ''))) continue;
+      await Promise.all(live.map(async (ticket) => {
+        if (this._aborted()) return;
+        if (!ticket.deadline) {
+          // YE PEHLA POLL HAI — ab budget shuru
+          ticket.deadline = Date.now() + clamp(cfg.factoryOtpBudgetMs ?? 45_000, 3_000, 180_000);
+          ticket.firstPollAt = Date.now();
+        }
+        ticket.polls += 1;
+        this._setActivity(ticket.phone, STAGES.RECEIVING, {
+          mode: ticket.mode, detail: `${ticket.polls} polls`,
+        });
+        try {
+          const res = await this.waitForOtpCode(source, ticket.phone, {
+            deviceIds: [ticket.deviceId, ticket.sendDeviceId].filter(Boolean),
+            exclude: ticket.watermark,
+            rejectedCodes: ticket.rejectedCodes,
+            waitMs: 0,
+            timeoutMs: Math.min(perTicketTimeout, Math.max(500, ticket.deadline - Date.now())),
+            pollMs: 250,
+            acceptAnyAfterMs,
+            sinceTs: ticket.sentAt - 15_000,
+            allowStale: true,
+            shouldAbort: () => this._aborted(),
+            fetchImpl: this.fetchImpl,
+          });
 
-      // OTP mil gaya — queue se hatao, VERIFY par bhejo
-      this.queues.receive.items = this.queues.receive.items.filter((t) => t !== ticket);
-      const latency = res.ts ? res.ts - ticket.sentAt : Date.now() - ticket.sentAt;
-      this.stats.otpReceived += 1;
-      this.poller.note(latency);
-      this.panels.noteOk(ticket.deviceId, latency);
+          if (res?.aborted || this._aborted()) return;
+          if (!res?.ok || !/^\d{6}$/.test(String(res.code || ''))) return;
 
-      this.queues.verify.push({ ...ticket, otp: String(res.code), latencyMs: latency });
-      this._setActivity(ticket.phone, STAGES.VERIFYING, {
-        mode: ticket.mode, detail: `${(latency / 1000).toFixed(1)}s`,
-      });
-      this._log('info', `📬 OTP ${ticket.phone} (${(latency / 1000).toFixed(1)}s, ${ticket.mode}) → verify`);
+          // OTP mila — queue se hatao aur VERIFY par bhejo
+          this.queues.receive.items = this.queues.receive.items.filter((t) => t !== ticket);
+          const latency = res.ts ? res.ts - ticket.sentAt : Date.now() - ticket.sentAt;
+          this.stats.otpReceived += 1;
+          this.poller.note(latency);
+          this.panels.noteOk(ticket.deviceId, latency);
+
+          this.queues.verify.push({ ...ticket, otp: String(res.code), latencyMs: latency });
+          this._setActivity(ticket.phone, STAGES.VERIFYING, {
+            mode: ticket.mode, detail: `${(latency / 1000).toFixed(1)}s`,
+          });
+          this._log('info', `📬 OTP ${ticket.phone} (${(latency / 1000).toFixed(1)}s, ${ticket.mode}) → verify`);
+        } catch (err) {
+          this._log('error', `poll ${ticket.phone}: ${String(err?.message || err).slice(0, 80)}`);
+        }
+      }));
     }
   }
 
@@ -636,7 +706,7 @@ export class RegistrationFactory {
       if (!item) { await sleep(120); continue; }
       const phone = item.phone;
       this._setActivity(phone, STAGES.VERIFYING, { mode: item.mode });
-      const isNew = item.mode !== 'login';
+      const isNew = item.mode !== 'login'; // unknown → signup path (naya number)
       try {
         const res = await this.toingClient.verifyOtp({
           mobile: phone,
@@ -660,6 +730,17 @@ export class RegistrationFactory {
             this.queues.send.unshift({ ...item, mode: 'signup', retriedAsSignup: true });
             this._setActivity(phone, STAGES.QUEUED, { mode: 'signup', detail: 'retry signup' });
             continue;
+          }
+          // Unknown mode (check_mobile ka jawab nahi mila) → signup try fail
+          // hua to login se ek retry. Isse "❔ unknown" numbers bhi khatam
+          // hote hain instead of seedha fail.
+          if (item.mode === 'unknown' && !item.retriedAsLogin) {
+            this.queues.send.unshift({ ...item, mode: 'login', retriedAsLogin: true });
+            this._setActivity(phone, STAGES.QUEUED, { mode: 'login', detail: 'retry login' });
+            continue;
+          }
+          if (item.mode === 'login' && item.retriedAsLogin === undefined && item.retriedAsSignup === undefined && false) {
+            // (reserved) — koi extra retry nahi
           }
           this.stats.failedNumbers += 1;
           this._setActivity(phone, STAGES.FAIL, { detail: reason.slice(0, 40) });

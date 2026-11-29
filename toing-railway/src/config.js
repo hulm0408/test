@@ -115,6 +115,15 @@ export function loadConfig(env = process.env) {
     factoryTickMinMs: envInt(env, 'FACTORY_TICK_MIN_MS', 400, 100, 10_000),
     factoryTickMaxMs: envInt(env, 'FACTORY_TICK_MAX_MS', 3_000, 400, 30_000),
     factoryAcceptAnyMs: envInt(env, 'FACTORY_ACCEPT_ANY_MS', 18_000, 0, 60_000),
+    // Ek receive tick me kitne tickets parallel poll honge. 2 workers * 20 = 40
+    // numbers ek saath — pehle serial tha aur backlog khud ko timeout kar deta tha.
+    factoryPollParallel: envInt(env, 'FACTORY_POLL_PARALLEL', 20, 1, 100),
+    // Ek ticket ka ek poll kitna lamba chal sakta hai (panel latency se kam).
+    factoryPollTicketMs: envInt(env, 'FACTORY_POLL_TICKET_MS', 4_000, 500, 30_000),
+    // Queue me bina poll ke baithe ticket ka absolute max (safety valve).
+    factoryQueueHardCapMs: envInt(env, 'FACTORY_QUEUE_HARD_CAP_MS', 300_000, 30_000, 900_000),
+    // Receive workers: 2 se badha kar 6 — ek worker ek hi source poll karta hai.
+    factoryReceiveBurst: envInt(env, 'FACTORY_RECEIVE_BURST', 40, 1, 200),
     // Short "prove it" wait used for sources/devices that have never delivered
     // an OTP. Full timeout is reserved for panels that already proved delivery.
     firebaseOtpProbeMs: envInt(env, 'FIREBASE_OTP_PROBE_MS', 25_000, 8_000, 120_000),

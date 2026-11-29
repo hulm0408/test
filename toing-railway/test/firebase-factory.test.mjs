@@ -350,3 +350,91 @@ test('factory: source na ho to start saaf error deta hai', async () => {
     db.close();
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// ── REGRESSION: "0 polls" timeout storm ──────────────────────────────────
+// Production me 60 numbers ek saath send queue se nikle aur receive loop
+// ticket-by-ticket serial await karta raha. Nateeja: aadhe tickets ka deadline
+// khatam hone tak unka EK BHI poll nahi hua -> `⏱ timeout <phone> (0 polls)`.
+// Ye test wahi scenario banata hai (dheema Firebase poll + bada backlog) aur
+// check karta hai ki har timeout ke saamne polls >= 1 ho.
+test('factory: 60 numbers ka backlog ho to bhi koi ticket 0 polls par timeout nahi hota', async () => {
+  const dir = tmp();
+  try {
+    const db = new ToingDb({ dbPath: path.join(dir, 'db.sqlite'), dataDir: dir, encryptionKey: 'fac-8' });
+    const phones = Array.from({ length: 60 }, (_, i) => `97100000${String(i).padStart(2, '0')}`);
+    const world = makeWorld({ phones, otpDelayMs: 600_000, httpMs: 20 });
+
+    // Dheema panel: har poll 300ms leta hai, OTP kabhi nahi aata.
+    let pollCalls = 0;
+    const slowPoll = async (src, phone, opts = {}) => {
+      pollCalls += 1;
+      const timeoutMs = Math.max(100, Number(opts.timeoutMs) || 500);
+      const startedAt = Date.now();
+      while (Date.now() - startedAt < timeoutMs) {
+        if (opts.shouldAbort?.()) return { ok: false, aborted: true };
+        await new Promise((r) => setTimeout(r, 60));
+      }
+      return { ok: false, code: '', timeout: true };
+    };
+    world.waitForOtpCode = slowPoll;
+
+    const timeoutLogs = [];
+    const f = new RegistrationFactory({
+      db,
+      toingClient: world.toingClient,
+      logger: {
+        info(msg) { if (String(msg).includes('⏱ timeout')) timeoutLogs.push(String(msg)); },
+        warn() {},
+      },
+      getRuntimeConfig: () => ({
+        factoryProbeWorkers: 4,
+        factorySendWorkers: 6,
+        factoryReceiveWorkers: 2,
+        factoryVerifyWorkers: 2,
+        factoryExportWorkers: 2,
+        factoryOtpBudgetMs: 3_000,   // chhota budget — backlog stress
+        factoryTickMinMs: 30,
+        factoryTickMaxMs: 60,
+        factoryStockTarget: 80,
+        factoryMaxPending: 80,
+        factoryAcceptAnyMs: 200_000, // accept-any off: sirf apna hi OTP
+      }),
+      listPoolNumbers: world.listPoolNumbers,
+      snapshotSeenOtpState: world.snapshotSeenOtpState,
+      waitForOtpCode: slowPoll,
+      shouldAbort: () => false,
+    });
+    f.db.listFirebaseRunSources = () => [world.source];
+
+    try {
+      await f.start();
+      // Backlog bharne do aur ek budget se zyada waqt do.
+      await waitFor(() => f.getSnapshot().counts.receiving >= 40, { label: 'backlog bana', timeoutMs: 20_000 });
+      await new Promise((r) => setTimeout(r, 6_000));
+    } finally {
+      await f.stop({ gracefulMs: 1_500 });
+    }
+
+    const snap = f.getSnapshot();
+    const timedOut = snap.stats.otpTimeouts || 0;
+    assert.ok(pollCalls > 0, 'poll to hua hi nahi');
+
+    // ASLI CHECK: koi bhi timeout "0 polls" wala nahi hona chahiye.
+    const zeroPoll = timeoutLogs.filter((l) => /\(0 polls\)/.test(l));
+    assert.equal(
+      zeroPoll.length, 0,
+      `0-poll timeouts mil gaye (backlog bhookha mar raha hai): ${zeroPoll.slice(0, 3).join(' | ')}`,
+    );
+
+    // Agar timeout hue bhi, to unka poll count >= 1 hona chahiye.
+    for (const line of timeoutLogs) {
+      const m = line.match(/\((\d+) polls\)/);
+      if (m) assert.ok(Number(m[1]) >= 1, `timeout bina poll: ${line}`);
+    }
+
+    // Parallel drain: itne tickets par sirf 1-2 poll total nahi hone chahiye.
+    assert.ok(pollCalls >= 40, `poll calls bahut kam (${pollCalls}) — drain serial lag raha hai`);
+    assert.ok(timedOut <= 60, `timeouts ${timedOut}`);
+    db.close();
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
