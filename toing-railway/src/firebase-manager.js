@@ -577,7 +577,9 @@ export class FirebaseManager {
     try {
       if (this._isAborted()) return { ok: false, reason: 'aborted' };
 
-      // 2. MANDATORY Pre-OTP check_mobile — ALWAYS skip already-registered numbers!
+      // 2. Pre-OTP check_mobile — mode decide karta hai (fresh signup vs login).
+      //    Already-registered number skip NAHI hota; login mode me chalta hai.
+      let isNewOverride = null;
       this._setLaneStage(laneNo, 'checking', lockedPhone, sourceName);
       this.db.updateClaimStage(lockedPhone, laneSlotId, 'checking');
 
@@ -586,30 +588,27 @@ export class FirebaseManager {
       });
       if (checkRes.aborted || this._isAborted()) return { ok: false, reason: 'aborted' };
 
+      // ⚠️ "already registered" ab SKIP NAHI hota.
+      // registered === true matlab Toing par account maujood hai — usko login
+      // mode me OTP bhej ke verify karke session export kiya ja sakta hai.
+      // Ye number skip karna pure nuksaan tha (firebase-manager ka purana bug).
       if (checkRes.ok && checkRes.registered === true) {
-        const skippedPhone = lockedPhone;
-        this.skippedRegisteredInRun += 1;
-        laneState.skippedReg += 1;
-        this.db.markNumberUsed(skippedPhone, {
-          status: 'already_registered',
-          slotId: laneSlotId,
-          cooldownDays: cfg.usedCooldownDays || 30,
-          source: 'firebase_check',
-        });
-        lockedPhone = ''; // released inside markNumberUsed TX
-        this.db.recordMetric(laneSlotId, 'already_registered_skip', Date.now() - cycleStart);
+        this.registeredExistingInRun = (this.registeredExistingInRun || 0) + 1;
         this._logEvent(laneNo, {
-          phone: skippedPhone,
+          phone: lockedPhone,
           sourceName,
-          outcome: 'skip',
-          reason: 'already_registered',
-          detail: `Already registered on Toing (Firebase Fresh-Only — OTP nahi bheja, src=${sourceName})`,
+          outcome: 'retry',
+          reason: 'existing_account_login',
+          detail: `Already registered on Toing — login flow se session banega (skip nahi, src=${sourceName})`,
           durationMs: Date.now() - cycleStart,
         });
-        return { ok: false, reason: 'already_registered' };
+        // isNew = false => verify_otp login mode me jayega
+        isNewOverride = false;
       }
 
-      if (!checkRes.ok || checkRes.registered !== false) {
+      if (checkRes.ok && checkRes.registered === true) {
+        // registered: aage badho (login mode), neeche ka "not fresh" check skip
+      } else if (!checkRes.ok || checkRes.registered !== false) {
         this.db.recordMetric(laneSlotId, 'check_mobile_fail', Date.now() - cycleStart);
         this._logEvent(laneNo, {
           phone: lockedPhone,
@@ -623,7 +622,9 @@ export class FirebaseManager {
       }
 
       // Fresh number confirmed! (registered === false -> isNew = true)
-      const isNew = true;
+      // registered === true ho to login mode: isNew = false.
+      let isNew = true;
+      if (isNewOverride === false) isNew = false;
       const deviceIds = entry?.deviceId ? [entry.deviceId] : [];
 
       // 3. Snapshot Firebase OTP inbox watermark BEFORE send_otp so old SMSes are never picked up
@@ -637,7 +638,9 @@ export class FirebaseManager {
       // 4. Send OTP via Toing Pro
       this._setLaneStage(laneNo, 'sending_otp', lockedPhone, sourceName);
       this.db.updateClaimStage(lockedPhone, laneSlotId, 'sending_otp');
-      this.logger?.info?.(`[FB-Lane #${laneNo}] 📨 SEND_OTP ${lockedPhone} | FRESH 🆕 | src=${sourceName}`);
+      this.logger?.info?.(
+        `[FB-Lane #${laneNo}] 📨 SEND_OTP ${lockedPhone} | ${isNew ? 'FRESH 🆕' : 'LOGIN 🔑'} | src=${sourceName}`
+      );
 
       const sendRes = await this.toingClient.sendOtp(lockedPhone, {
         shouldAbort: () => this._isAborted(),
@@ -646,27 +649,51 @@ export class FirebaseManager {
       if (sendRes.aborted || this._isAborted()) return { ok: false, reason: 'aborted' };
 
       if (!sendRes.ok) {
-        if (sendRes.alreadyRegistered) {
-          const skippedPhone = lockedPhone;
-          this.skippedRegisteredInRun += 1;
-          laneState.skippedReg += 1;
-          this.db.markNumberUsed(skippedPhone, {
-            status: 'already_registered',
-            slotId: laneSlotId,
-            cooldownDays: cfg.usedCooldownDays || 30,
-            source: 'firebase_send_otp',
-          });
-          lockedPhone = '';
-          this.db.recordMetric(laneSlotId, 'already_registered_skip', Date.now() - cycleStart);
-          this._logEvent(laneNo, {
-            phone: skippedPhone,
-            sourceName,
-            outcome: 'skip',
-            reason: 'already_registered',
-            detail: sendRes.reason || 'Already Registered (send_otp)',
-            durationMs: Date.now() - cycleStart,
-          });
-          return { ok: false, reason: 'already_registered' };
+        if (sendRes.alreadyRegistered || /already\s*registered/i.test(String(sendRes.reason || ''))) {
+          // SKIP NAHI: matlab account maujood hai. Agar abhi tak login mode
+          // nahi tha, to isi number ko login mode me ek baar retry karo.
+          if (isNew) {
+            isNew = false;
+            this.logger?.info?.(`[FB-Lane #${laneNo}] 🔑 ${lockedPhone} already registered — login mode retry`);
+            this.registeredExistingInRun = (this.registeredExistingInRun || 0) + 1;
+            this._logEvent(laneNo, {
+              phone: lockedPhone,
+              sourceName,
+              outcome: 'retry',
+              reason: 'existing_account_login',
+              detail: `${sendRes.reason || 'Already Registered'} — login mode se retry (skip nahi)`,
+              durationMs: Date.now() - cycleStart,
+            });
+            const retrySend = await this.toingClient.sendOtp(lockedPhone, {
+              shouldAbort: () => this._isAborted(),
+              preferredKey: checkRes.key || '',
+            });
+            if (!retrySend.ok || retrySend.aborted) {
+              laneState.fails += 1;
+              this._logEvent(laneNo, {
+                phone: lockedPhone,
+                sourceName,
+                outcome: 'drop',
+                reason: 'login_send_failed',
+                detail: String(retrySend.reason || 'login mode send_otp fail').slice(0, 120),
+                durationMs: Date.now() - cycleStart,
+              });
+              return { ok: false, reason: 'login_send_failed' };
+            }
+            // retry wala send result aage use karo
+            Object.assign(sendRes, retrySend, { ok: true });
+          } else {
+            laneState.fails += 1;
+            this._logEvent(laneNo, {
+              phone: lockedPhone,
+              sourceName,
+              outcome: 'drop',
+              reason: 'login_send_failed',
+              detail: String(sendRes.reason || 'Already Registered even in login mode').slice(0, 120),
+              durationMs: Date.now() - cycleStart,
+            });
+            return { ok: false, reason: 'login_send_failed' };
+          }
         }
 
         if (sendRes.suspended) {
@@ -798,7 +825,12 @@ export class FirebaseManager {
           timeoutMs: remainingMs,
           pollMs: this.otpPollMs,
           acceptAnyAfterMs: 18_000,
+          // PB: `otpStartedAt` har retry loop me reset nahi hota, isliye stray
+          // OTP reject hone ke baad sahi code bhi "too old" maan ke reject ho
+          // jata tha (fresh number par otp_timeout). Watermark pehle hi purane
+          // messages hata deta hai, isliye window ab send ke waqt se hai.
           sinceTs: otpStartedAt - 15_000,
+          allowStale: true,
           shouldAbort: () => this._isAborted(),
           fetchImpl: this.fetchImpl,
         });

@@ -1,0 +1,352 @@
+// ===== FIREBASE FACTORY tests =============================================
+// Sabse zaroori invariant: "already registered = skip" BILKUL nahi hona chahiye.
+// Registered number login mode me chalna chahiye aur session export hona chahiye.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { ToingDb } from '../src/db.js';
+import {
+  PollTuner, StageQueue, PanelMemory, NumberStock,
+  RegistrationFactory, STAGES,
+} from '../src/firebase-factory.js';
+
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'factory-'));
+
+// ── Units ─────────────────────────────────────────────────────────────────
+test('factory: PollTuner warm-up ke saath latency seekhta hai', () => {
+  const p = new PollTuner({ minMs: 300, maxMs: 3_000, startMs: 1_500, minSamples: 3 });
+  assert.equal(p.ms, 1_500);
+  p.note(900);
+  assert.equal(p.ms, 1_500, 'ek sample se nahi badalta');
+  p.note(900);
+  p.note(900);
+  assert.equal(p.ms, 300, 'lagatar fast -> 300ms');
+  for (let i = 0; i < 24; i++) p.note(12_000);
+  assert.equal(p.ms, 3_000, 'lagatar slow -> max clamp');
+});
+
+test('factory: StageQueue basic FIFO + capacity', () => {
+  const q = new StageQueue('t', { capacity: 2 });
+  assert.equal(q.push(1), true);
+  assert.equal(q.push(2), true);
+  assert.equal(q.push(3), false, 'capacity full');
+  assert.equal(q.shift(), 1);
+  assert.equal(q.shift(), 2);
+  assert.equal(q.shift(), null);
+  q.push(9);
+  q.unshift(8);
+  assert.equal(q.shift(), 8, 'unshift priority deta hai');
+});
+
+test('factory: PanelMemory 3 fail = dead panel', () => {
+  const m = new PanelMemory();
+  assert.equal(m.isDead('a'), false);
+  m.noteOk('a', 4_000);
+  assert.equal(m.p50('a'), 4_000);
+  assert.equal(m.trust('a'), 1);
+  for (let i = 0; i < 3; i++) m.noteFail('b');
+  assert.equal(m.isDead('b'), true);
+  m.noteOk('c', 5_000);
+  m.noteFail('c'); m.noteFail('c'); m.noteFail('c');
+  assert.equal(m.isDead('c'), false, 'ek success hai to dead nahi');
+});
+
+test('factory: NumberStock ek device ke saare numbers rakhta hai, fair take karta hai', () => {
+  const s = new NumberStock();
+  // Ek hi panel ke 10 numbers — stock inhe rokna nahi chahiye (warna
+  // pipeline batch-by-batch chalegi, parallel nahi).
+  for (let i = 0; i < 10; i++) s.add({ phone: `90000000${i}`, deviceId: 'devA' });
+  assert.equal(s.size, 10, 'ek device ke saare numbers stock me');
+
+  s.add({ phone: '9111111111', deviceId: 'devB' });
+  const first = s.take();
+  assert.equal(first.deviceId, 'devB', 'kam-use device pehle nikalti hai');
+  assert.equal(s.add({ phone: first.phone, deviceId: 'devA' }), false, 'duplicate reject');
+  assert.equal(s.add({ phone: '9111111112', deviceId: 'devA' }), true);
+});
+
+// ── Fake world ────────────────────────────────────────────────────────────
+function makeWorld({ phones = [], alreadyRegistered = new Set(), otpDelayMs = 30, deviceOf = () => 'panelA', httpMs = 0 } = {}) {
+  const lag = (ms) => (ms > 0 ? new Promise((r) => setTimeout(r, ms).unref?.()) : Promise.resolve());
+  const inbox = new Map(); // sourceId -> Map(phone -> [{idKey, code, ts}])
+  const calls = { check: 0, send: 0, verify: 0, export: 0, verifies: [], exports: [] };
+  let seq = 0;
+  const source = { id: 1, name: 'panel-1', url: 'https://fb.firebaseio.com' };
+  const sentAt = new Map();
+
+  const toingClient = {
+    async checkMobile(phone) {
+      await lag(httpMs);
+      calls.check += 1;
+      if (alreadyRegistered.has(phone)) return { ok: true, registered: true, isNew: false, key: 'k' };
+      return { ok: true, registered: false, isNew: true, key: 'k' };
+    },
+    async sendOtp(phone) {
+      await lag(httpMs);
+      calls.send += 1;
+      sentAt.set(phone, Date.now());
+      setTimeout(() => {
+        seq += 1;
+        if (!inbox.has(source.id)) inbox.set(source.id, new Map());
+        const byPhone = inbox.get(source.id);
+        if (!byPhone.has(phone)) byPhone.set(phone, []);
+        byPhone.get(phone).push({
+          idKey: `${deviceOf(phone)}/msg${seq}`,
+          code: String(100000 + (seq % 900000)),
+          ts: Date.now(),
+        });
+      }, Number(otpDelayMs) || 0).unref?.();
+      return { ok: true, sid: 'sid', tid: 'tid', deviceId: deviceOf(phone), key: 'k' };
+    },
+    async verifyOtp({ mobile, otp, isNew }) {
+      await lag(httpMs);
+      calls.verify += 1;
+      calls.verifies.push({ mobile, otp, isNew });
+      const list = inbox.get(source.id)?.get(mobile) || [];
+      const hit = list.some((m) => m.code === otp);
+      return hit ? { ok: true } : { ok: false, reason: 'invalid otp' };
+    },
+    async exportAccount(mobile) {
+      await lag(httpMs);
+      calls.export += 1;
+      calls.exports.push(mobile);
+      return {
+        ok: true,
+        exportObj: { mobile, name: 'n', token: 't', sid: 's', tid: 'd', deviceId: 'dev', customerId: 'c' },
+      };
+    },
+  };
+
+  const listPoolNumbers = async () => phones.map((phone) => ({ phone, deviceId: deviceOf(phone) }));
+  const snapshotSeenOtpState = async (src, phone) => {
+    const list = inbox.get(src.id)?.get(phone) || [];
+    return { ids: new Set(list.map((m) => m.idKey)), codes: new Set(list.map((m) => m.code)) };
+  };
+  const waitForOtpCode = async (src, phone, opts = {}) => {
+    const startedAt = Date.now();
+    const timeoutMs = Math.max(2_000, Number(opts.timeoutMs) || 5_000);
+    const sinceTs = Number(opts.sinceTs) || 0;
+    const excludeIds = opts.exclude?.ids || new Set();
+    while (Date.now() - startedAt < timeoutMs) {
+      if (opts.shouldAbort?.()) return { ok: false, aborted: true };
+      const hit = (inbox.get(src.id)?.get(phone) || []).find((m) => m.ts >= sinceTs && !excludeIds.has(m.idKey));
+      if (hit) return { ok: true, code: hit.code, ts: hit.ts, polls: 1 };
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    return { ok: false, code: '', timeout: true, polls: 1 };
+  };
+
+  return { source, inbox, calls, toingClient, listPoolNumbers, snapshotSeenOtpState, waitForOtpCode, sentAt };
+}
+
+function makeFactory(db, world, cfgOverrides = {}) {
+  const cfg = {
+    factoryProbeWorkers: 2,
+    factorySendWorkers: 2,
+    factoryReceiveWorkers: 1,
+    factoryVerifyWorkers: 2,
+    factoryExportWorkers: 2,
+    factoryOtpBudgetMs: 6_000,
+    factoryTickMinMs: 30,
+    factoryTickMaxMs: 80,
+    factoryStockTarget: 50,
+    factoryMaxPending: 30,
+    factoryAcceptAnyMs: 200,
+    ...cfgOverrides,
+  };
+  const f = new RegistrationFactory({
+    db,
+    toingClient: world.toingClient,
+    logger: { info() {}, warn() {} },
+    getRuntimeConfig: () => cfg,
+    listPoolNumbers: world.listPoolNumbers,
+    snapshotSeenOtpState: world.snapshotSeenOtpState,
+    waitForOtpCode: world.waitForOtpCode,
+    shouldAbort: () => false,
+  });
+  f.db.listFirebaseRunSources = () => [world.source];
+  return f;
+}
+
+async function waitFor(fn, { timeoutMs = 15_000, label = '' } = {}) {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    if (fn()) return true;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error(`timeout waiting for ${label}`);
+}
+
+// ── The main thing: registered numbers chalte hain ────────────────────────
+test('factory: already-registered numbers SKIP nahi hote — login mode me session bante hain', async () => {
+  const dir = tmp();
+  try {
+    const db = new ToingDb({ dbPath: path.join(dir, 'db.sqlite'), dataDir: dir, encryptionKey: 'fac-1' });
+    const phones = ['9000000001', '9000000002', '9000000003'];
+    const world = makeWorld({ phones, alreadyRegistered: new Set(phones) }); // SAB registered
+    const f = makeFactory(db, world);
+
+    await f.start();
+    try {
+      await waitFor(() => f.getSnapshot().stats.exported >= 3, { label: '3 exports' });
+      const snap = f.getSnapshot();
+      assert.equal(snap.stats.existingLogin, 3, 'teenon login mode me detect hue');
+      assert.equal(snap.stats.exported, 3, 'teenon ke session bane');
+      assert.equal(world.calls.export, 3);
+
+      // verify is_new:false ke saath gaya (login flow)
+      for (const v of world.calls.verifies) {
+        assert.equal(v.isNew, false, `${v.mobile} login mode me verify hua`);
+      }
+      const sessions = db.db.prepare('SELECT COUNT(*) AS c FROM toing_sessions').get();
+      assert.equal(Number(sessions.c), 3, 'DB me 3 sessions');
+    } finally {
+      await f.stop();
+      db.close();
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('factory: fresh + registered dono ek saath chalte hain, sahi mode ke saath', async () => {
+  const dir = tmp();
+  try {
+    const db = new ToingDb({ dbPath: path.join(dir, 'db.sqlite'), dataDir: dir, encryptionKey: 'fac-2' });
+    const fresh = ['9100000001', '9100000002'];
+    const existing = ['9100000003', '9100000004'];
+    const world = makeWorld({ phones: [...fresh, ...existing], alreadyRegistered: new Set(existing) });
+    const f = makeFactory(db, world);
+
+    await f.start();
+    try {
+      await waitFor(() => f.getSnapshot().stats.exported >= 4, { label: '4 exports' });
+      const snap = f.getSnapshot();
+      assert.equal(snap.stats.freshSignup, 2);
+      assert.equal(snap.stats.existingLogin, 2);
+      assert.equal(snap.stats.exported, 4);
+
+      const byPhone = new Map(world.calls.verifies.map((v) => [v.mobile, v.isNew]));
+      assert.equal(byPhone.get('9100000001'), true, 'fresh -> is_new true');
+      assert.equal(byPhone.get('9100000003'), false, 'existing -> is_new false');
+    } finally {
+      await f.stop();
+      db.close();
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('factory: saare stages EK SAATH active rehte hain (parallel pipeline)', async () => {
+  const dir = tmp();
+  try {
+    const db = new ToingDb({ dbPath: path.join(dir, 'db.sqlite'), dataDir: dir, encryptionKey: 'fac-3' });
+    const phones = Array.from({ length: 12 }, (_, i) => `92000000${String(i).padStart(2, '0')}`);
+    // OTP thodi der baad -> receiving stage me der tak rehte hain
+    // Asli duniya: har HTTP call me latency hoti hai — tab stages overlap karte hain
+    const world = makeWorld({ phones, otpDelayMs: 220, httpMs: 90 });
+    const f = makeFactory(db, world, {
+      factoryProbeWorkers: 3, factorySendWorkers: 3,
+      factoryReceiveWorkers: 2, factoryVerifyWorkers: 2, factoryExportWorkers: 2,
+      factoryMaxPending: 20,
+    });
+
+    await f.start();
+    try {
+      // Jab tak pipeline chal rahi hai, kai stages me numbers hone chahiye.
+      let sawParallel = false;
+      const end = Date.now() + 8_000;
+      while (Date.now() < end) {
+        const c = f.getSnapshot().counts;
+        const busy = [c.probing, c.sending, c.receiving, c.verifying, c.exporting].filter((n) => n > 0).length;
+        if (busy >= 3 && c.receiving > 0) { sawParallel = true; break; }
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      assert.equal(sawParallel, true, 'kam se kam 3 stages ek saath busy the');
+
+      await waitFor(() => f.getSnapshot().stats.exported >= phones.length, { timeoutMs: 20_000, label: '12 exports' });
+      assert.equal(f.getSnapshot().stats.exported, phones.length);
+    } finally {
+      await f.stop();
+      db.close();
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('factory: byStage() har number ka live stage batata hai', async () => {
+  const dir = tmp();
+  try {
+    const db = new ToingDb({ dbPath: path.join(dir, 'db.sqlite'), dataDir: dir, encryptionKey: 'fac-4' });
+    const world = makeWorld({ phones: ['9300000001', '9300000002'], otpDelayMs: 600 });
+    const f = makeFactory(db, world);
+    await f.start();
+    try {
+      await waitFor(() => f.getSnapshot().counts.receiving > 0, { label: 'receiving stage' });
+      const stages = f.byStage();
+      const inReceiving = stages[STAGES.RECEIVING].map((e) => e.phone);
+      assert.ok(inReceiving.length > 0, 'receiving me numbers hain');
+      const snap = f.getSnapshot();
+      assert.ok(snap.stages.receiving.length > 0);
+      assert.ok(snap.stages.receiving[0].mode, 'mode (signup/login) bhi dikhta hai');
+    } finally {
+      await f.stop();
+      db.close();
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('factory: OTP na aaye to timeout -> number fail, pipeline chalta rehta hai', async () => {
+  const dir = tmp();
+  try {
+    const db = new ToingDb({ dbPath: path.join(dir, 'db.sqlite'), dataDir: dir, encryptionKey: 'fac-5' });
+    const world = makeWorld({ phones: ['9400000001'], otpDelayMs: 60_000 });
+    const f = makeFactory(db, world, { factoryOtpBudgetMs: 1_200 });
+    await f.start();
+    try {
+      await waitFor(() => f.getSnapshot().stats.otpTimeouts >= 1, { timeoutMs: 8_000, label: 'timeout' });
+      assert.equal(f.getSnapshot().stats.exported, 0);
+      assert.equal(f.panels.isDead('panelA'), false, '1 fail se dead nahi');
+      assert.equal(f.running, true, 'engine chalta rehta hai');
+    } finally {
+      await f.stop();
+      db.close();
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('factory: stop() instant hai aur saari queues clean karta hai', async () => {
+  const dir = tmp();
+  try {
+    const db = new ToingDb({ dbPath: path.join(dir, 'db.sqlite'), dataDir: dir, encryptionKey: 'fac-6' });
+    const phones = Array.from({ length: 8 }, (_, i) => `95000000${String(i).padStart(2, '0')}`);
+    const world = makeWorld({ phones, otpDelayMs: 60_000 });
+    const f = makeFactory(db, world);
+    await f.start();
+    await waitFor(() => f.getSnapshot().counts.receiving > 0, { label: 'pipeline filled' });
+
+    const t0 = Date.now();
+    await f.stop({ gracefulMs: 2_000 });
+    const elapsed = Date.now() - t0;
+    assert.ok(elapsed < 3_500, `stop jaldi (${elapsed}ms)`);
+    assert.equal(f.queues.receive.size, 0);
+    assert.equal(f.activity.size, 0);
+    assert.equal(f.running, false);
+    db.close();
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('factory: source na ho to start saaf error deta hai', async () => {
+  const dir = tmp();
+  try {
+    const db = new ToingDb({ dbPath: path.join(dir, 'db.sqlite'), dataDir: dir, encryptionKey: 'fac-7' });
+    const world = makeWorld({ phones: [] });
+    const f = makeFactory(db, world);
+    f.db.listFirebaseRunSources = () => [];
+    const res = await f.start();
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, 'no_sources');
+    assert.equal(f.running, false, 'fail hone par running nahi');
+    db.close();
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

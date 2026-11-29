@@ -16,6 +16,7 @@ import { ActiveNumbersHarvester } from './harvest-runner.js';
 import { HarvestedOtpRunner } from './harvested-otp-runner.js';
 import { formatHarvestProgress } from './number-harvest.js';
 import { FirebaseBlitz } from './firebase-blitz.js';
+import { RegistrationFactory, STAGE_LABELS } from './firebase-factory.js';
 import {
   listPoolNumbers as fbListPoolNumbers,
   scanFreshDevices as fbScanFreshDevices,
@@ -48,6 +49,10 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
   // BLITZ = naya one-shot registration engine (batch OTP waiting).
   // Purane FirebaseManager se alag: isme lane-per-number 60s wait nahi hota.
   const blitzState = { engine: null, running: false, lastResult: null };
+
+  // FACTORY = 5-stage parallel pipeline. "already registered" yahan FAIL nahi,
+  // ek alag MODE hai (login) — dono se session banta hai.
+  const factoryState = { engine: null, running: false, lastResult: null };
 
   async function switchFirebaseMode(enable) {
     const next = Boolean(enable);
@@ -200,6 +205,7 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
         ),
         Markup.button.callback(`🔥 FB Panel (${fbSnap.health.total} DBs)`, 'act_fb_panel'),
         Markup.button.callback('⚡ BLITZ (one-shot)', 'blitz_panel'),
+        Markup.button.callback('🏭 FACTORY (parallel)', 'factory_panel'),
       ],
       [
         Markup.button.callback(`👥 Slots (${snap.totalSlots}/${cfg.maxSlots})`, 'slots_page_1'),
@@ -676,6 +682,8 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
       ``,
       `<i>Commands:</i>`,
       `• <code>/firebase</code> — 🔥 Firebase Fresh-Only mode &amp; 400+ DB sources control`,
+      `• <code>/factory</code> — 🏭 <b>5-stage parallel registration</b> (existing numbers bhi, koi skip nahi)`,
+      `• <code>/factorystop</code> — 🛑 Factory turant rok do`,
       `• <code>/blitz</code> — ⚡ One-shot BLITZ registration (batch OTP waiting, sabse tez)`,
       `• <code>/blitzstop</code> — 🛑 Blitz turant rok do`,
       `• <code>/cooldowns</code> — Cooldown pool breakdown &amp; clear controls`,
@@ -755,6 +763,190 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
     const { text, extra } = buildFirebasePanelView();
     await ctx.reply(text, extra);
   });
+
+  // ── FACTORY: 5-stage parallel registration pipeline ─────────────────────
+  // Panel ka maqsad: ek nazar me dikhe ki kaun SENDING me hai, kaun RECEIVING
+  // me, kaun EXPORTING me — sab ek saath.
+
+  function stageLine(label, list, max = 4) {
+    if (!list?.length) return `${label} <code>0</code>`;
+    const shown = list.slice(0, max).map((e) => {
+      const mode = e.mode === 'login' ? '🔑' : e.mode === 'signup' ? '🆕' : '❔';
+      return `${mode}<code>${String(e.phone).slice(-4)}</code>·${e.ageSec}s`;
+    }).join(' ');
+    const more = list.length > max ? ` +${list.length - max}` : '';
+    return `${label} <b>${list.length}</b>  ${shown}${more}`;
+  }
+
+  function buildFactoryPanel() {
+    const snap = factoryState.engine?.getSnapshot?.();
+    const cfg = getRuntimeConfig();
+    const lines = ['🏭 <b>FIREBASE FACTORY</b> — 5-stage parallel pipeline', ''];
+
+    if (!snap) {
+      lines.push(
+        '<i>Assembly line model — har stage ke apne workers, sab ek saath:</i>',
+        '',
+        '<code>PROBE → SEND → RECEIVE → VERIFY → EXPORT</code>',
+        '',
+        '🔑 <b>already registered = skip NAHI</b>',
+        '<i>Registered number matlab account maujood hai — usko login mode me',
+        'OTP bhej ke verify karke session export karte hain.</i>',
+        '',
+        `⚙️ Workers: probe ${cfg.factoryProbeWorkers} · send ${cfg.factorySendWorkers} · send ✚ · receive ${cfg.factoryReceiveWorkers} · verify ${cfg.factoryVerifyWorkers} · export ${cfg.factoryExportWorkers}`,
+        `📦 Stock target ${cfg.factoryStockTarget} · ⏳ max pending ${cfg.factoryMaxPending} · ⏱ budget ${Math.round(cfg.factoryOtpBudgetMs / 1000)}s`,
+        `🕐 Panel: <b>sab ek saath chalta rehta hai</b> — start dabao, chhod do`,
+      );
+      return {
+        text: lines.join('\n'),
+        extra: {
+          parse_mode: 'HTML',
+          ...Markup.inlineKeyboard([
+            [Markup.button.callback('▶️ START ALL REGISTRATIONS', 'factory_start')],
+            [Markup.button.callback('🔄 Refresh', 'factory_panel'), Markup.button.callback('🏠 Dashboard', 'act_dash')],
+          ]),
+        },
+      };
+    }
+
+    const st = snap.stats;
+    const c = snap.stages;
+    lines.push(
+      snap.running ? '🟢 <b>RUNNING</b>' : '⚪️ <b>STOPPED</b>',
+      `🎯 <b>${snap.ratePerMinute}/min</b> · 🕐 ${snap.elapsedSec}s · ⏲ tick ${snap.tickMs}ms`,
+      `✅ Sessions: <b>${st.exported}</b> (🆕 ${st.freshSignup} new · 🔑 ${st.existingLogin} login)`,
+      `📥 Stock <code>${snap.stock}</code> · 📨 Sent <code>${st.sent}</code> · 📬 OTP <code>${st.otpReceived}</code>`,
+      '',
+      '─── <b>LIVE STAGES</b> ───',
+      stageLine(STAGE_LABELS[STAGES_P.queued], c.queued, 5),
+      stageLine(STAGE_LABELS[STAGES_P.probing], c.probing),
+      stageLine(STAGE_LABELS[STAGES_P.sending], c.sending),
+      stageLine(STAGE_LABELS[STAGES_P.receiving], c.receiving),
+      stageLine(STAGE_LABELS[STAGES_P.verifying], c.verifying),
+      stageLine(STAGE_LABELS[STAGES_P.exporting], c.exporting),
+      '',
+      `⚠️ fails: probe ${st.probeFails} · send ${st.sendFails} · verify ${st.verifyFails} · export ${st.exportFails} · timeout ${st.otpTimeouts}`,
+    );
+    if (snap.panels?.some((p) => p.ok > 0)) {
+      const live = snap.panels.filter((p) => p.ok > 0).slice(0, 3);
+      lines.push('', '📡 ' + live.map((p) => `<code>${esc(p.deviceId || '?')}</code> ${p.ok}✅/${p.fail}❌ ${Math.round(p.p50 / 1000)}s`).join(' · '));
+    }
+    if (factoryState.lastResult) lines.push('', `📊 Last: ${esc(factoryState.lastResult)}`);
+
+    return {
+      text: lines.join('\n'),
+      extra: {
+        parse_mode: 'HTML',
+        ...Markup.inlineKeyboard([
+          [
+            Markup.button.callback(factoryState.running ? '⏸ Stop Factory' : '▶️ START ALL', factoryState.running ? 'factory_stop' : 'factory_start'),
+            Markup.button.callback('🔄 Refresh', 'factory_panel'),
+          ],
+          [
+            Markup.button.callback('📊 Full details', 'factory_details'),
+            Markup.button.callback('🏠 Dashboard', 'act_dash'),
+          ],
+        ]),
+      },
+    };
+  }
+
+  // STAGES object bot-ui me import karke labels nikaalne ke liye
+  const STAGES_P = { queued: 'queued', probing: 'probing', sending: 'sending', receiving: 'receiving', verifying: 'verifying', exporting: 'exporting' };
+
+  function makeFactoryEngine() {
+    const cfg = getRuntimeConfig();
+    return new RegistrationFactory({
+      db,
+      toingClient,
+      logger: console,
+      getRuntimeConfig,
+      listPoolNumbers: fbListPoolNumbers,
+      snapshotSeenOtpState: fbSnapshotSeenOtp,
+      waitForOtpCode: fbWaitForOtpCode,
+      fetchImpl,
+      shouldAbort: () => !factoryState.running,
+      onSession: async ({ phone, mode, fileName }) => {
+        try {
+          if (cfg.primaryOwnerId && typeof bot.telegram?.sendMessage === 'function') {
+            const tag = mode === 'login' ? '🔑 login' : '🆕 new';
+            await bot.telegram.sendMessage(
+              cfg.primaryOwnerId,
+              `✅ <b>SESSION READY</b> ${tag}\n📱 <code>${esc(phone)}</code>\n📄 <code>${esc(fileName)}</code>`,
+              { parse_mode: 'HTML' },
+            );
+          }
+        } catch { /* notification best-effort */ }
+      },
+    });
+  }
+
+  async function runFactory(ctx) {
+    if (factoryState.running) {
+      await ctx.reply('⏳ Factory pehle se chal rahi hai — /factorystop se rok sakte ho.');
+      return;
+    }
+    const sources = db.listFirebaseRunSources();
+    if (!sources.length) {
+      await ctx.reply('❌ Koi Firebase source nahi hai. Pehle 🔥 FB Panel se sources add karo.');
+      return;
+    }
+    const cfg = getRuntimeConfig();
+    factoryState.running = true;
+    const engine = makeFactoryEngine();
+    factoryState.engine = engine;
+
+    const started = await engine.start();
+    if (!started.ok) {
+      factoryState.running = false;
+      factoryState.engine = null;
+      await ctx.reply(`❌ Factory start fail: <code>${esc(started.error || started.reason || '?')}</code>`, { parse_mode: 'HTML' });
+      return;
+    }
+
+    const w = started.workers;
+    await ctx.reply([
+      '🏭 <b>FACTORY STARTED</b> — sab kuch ek saath chal raha hai',
+      '',
+      `<code>PROBE(${w.probe}) → SEND(${w.send}) → RECEIVE(${w.receive}) → VERIFY(${w.verify}) → EXPORT(${w.export})</code>`,
+      '',
+      '🔑 <b>Existing numbers bhi chalenge</b> — login mode me session banega.',
+      '🚫 Koi "already registered = skip" nahi.',
+      '',
+      '📊 Live progress dekhne ke liye /factory',
+    ].join('\n'), { parse_mode: 'HTML' });
+
+    // Live progress ping (har 30s) — chhota summary
+    const tick = setInterval(async () => {
+      if (!factoryState.running) return;
+      try {
+        const snap = engine.getSnapshot();
+        const busy = Object.entries(snap.counts).filter(([, n]) => n > 0)
+          .map(([k, n]) => `${k}:${n}`).join(' · ') || 'idle';
+        await ctx.reply(
+          `🏭 <b>${snap.ratePerMinute}/min</b> · ✅ ${snap.stats.exported} sessions · 📥 ${snap.stock} stock\n<code>${busy}</code>`,
+          { parse_mode: 'HTML' },
+        );
+      } catch { /* progress best-effort */ }
+    }, 30_000);
+    if (typeof tick.unref === 'function') tick.unref();
+
+    // Stop hone par summary
+    engine._done = (async () => {
+      while (factoryState.running && engine.running) await new Promise((r) => setTimeout(r, 1_000));
+      clearInterval(tick);
+      const snap = engine.getSnapshot();
+      factoryState.lastResult = `${snap.stats.exported} sessions · ${snap.stats.freshSignup} new · ${snap.stats.existingLogin} login · ${snap.ratePerMinute}/min`;
+      factoryState.running = false;
+      return ctx.reply([
+        '🏁 <b>FACTORY stopped</b>',
+        `✅ Sessions: <code>${snap.stats.exported}</code>`,
+        `🆕 New: <code>${snap.stats.freshSignup}</code> · 🔑 Login: <code>${snap.stats.existingLogin}</code>`,
+        `📬 OTP received: <code>${snap.stats.otpReceived}</code> · ⏱ timeout: <code>${snap.stats.otpTimeouts}</code>`,
+        `🎯 Rate: <code>${snap.ratePerMinute}/min</code> · 🕐 <code>${snap.elapsedSec}s</code>`,
+      ].join('\n'), { parse_mode: 'HTML' }).catch(() => {});
+    })();
+  }
 
   // ── BLITZ: one-shot registration engine ──────────────────────────────────
   function buildBlitzPanel() {
@@ -1127,6 +1319,68 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
       harvestState.otpRunner = null;
     }
   }
+
+  // ── FACTORY commands & actions ───────────────────────────────────────────
+  bot.command(['factory', 'reg', 'register'], async (ctx) => {
+    const { text, extra } = buildFactoryPanel();
+    await ctx.reply(text, extra);
+  });
+
+  bot.command(['factorystop', 'regstop'], async (ctx) => {
+    if (!factoryState.running || !factoryState.engine) {
+      await ctx.reply('ℹ️ Factory chal nahi rahi.');
+      return;
+    }
+    factoryState.running = false;
+    await ctx.reply('🛑 Factory stop ho rahi hai — pending OTP tickets release ho rahe hain…');
+    try { await factoryState.engine.stop({ gracefulMs: 8_000 }); } catch { /* ignore */ }
+  });
+
+  bot.action('factory_panel', async (ctx) => {
+    await ctx.answerCbQuery().catch(() => {});
+    const { text, extra } = buildFactoryPanel();
+    await ctx.editMessageText(text, extra).catch(() => ctx.reply(text, extra));
+  });
+
+  bot.action('factory_start', async (ctx) => {
+    await ctx.answerCbQuery('Shuru…').catch(() => {});
+    await runFactory(ctx);
+  });
+
+  bot.action('factory_stop', async (ctx) => {
+    await ctx.answerCbQuery('Rok rahe hain…').catch(() => {});
+    if (!factoryState.running) { await ctx.reply('ℹ️ Factory chal nahi rahi.'); return; }
+    factoryState.running = false;
+    try { await factoryState.engine?.stop({ gracefulMs: 8_000 }); } catch { /* ignore */ }
+    await ctx.reply('🛑 Factory ruk gayi — jo sessions bane wo safe hain.');
+  });
+
+  bot.action('factory_details', async (ctx) => {
+    await ctx.answerCbQuery().catch(() => {});
+    const snap = factoryState.engine?.getSnapshot?.();
+    if (!snap) { await ctx.reply('ℹ️ Factory abhi chali nahi — ▶️ Start dabao.'); return; }
+    const st = snap.stats;
+    const lines = [
+      '📊 <b>FACTORY DETAILS</b>', '',
+      `🎯 ${snap.ratePerMinute}/min · 🕐 ${snap.elapsedSec}s · ⏲ tick ${snap.tickMs}ms`,
+      `📥 stock ${snap.stock} · 📨 sent ${st.sent} · 📬 otp ${st.otpReceived}`,
+      `🔐 verified ${st.verified} · 📤 exported ${st.exported}`,
+      `🆕 fresh ${st.freshSignup} · 🔑 login ${st.existingLogin}`,
+      `❌ probe ${st.probeFails} · send ${st.sendFails} · verify ${st.verifyFails} · export ${st.exportFails}`,
+      `⏱ timeout ${st.otpTimeouts} · 🚫 failed numbers ${st.failedNumbers}`,
+      '',
+      `📥 queue: send ${snap.queues.send} · receive ${snap.queues.receive} · verify ${snap.queues.verify} · export ${snap.queues.export}`,
+    ];
+    if (snap.lastPoolError) lines.push('', `⚠️ pool: ${esc(snap.lastPoolError)}`);
+    if (snap.recent?.length) {
+      lines.push('', '🧾 <b>Recent:</b>');
+      for (const e of snap.recent.slice(-8)) lines.push(`• ${esc(String(e.msg || '').slice(0, 90))}`);
+    }
+    await ctx.reply(lines.join('\n'), {
+      parse_mode: 'HTML',
+      ...Markup.inlineKeyboard([[Markup.button.callback('🔙 Back', 'factory_panel')]]),
+    });
+  });
 
   // ── BLITZ commands & actions ─────────────────────────────────────────────
   bot.command(['blitz', 'oneshot'], async (ctx) => {
