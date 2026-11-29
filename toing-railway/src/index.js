@@ -5,8 +5,8 @@ import { loadConfig } from './config.js';
 import { ToingDb, bootstrapEnvSessions } from './db.js';
 import { ToingClient } from './toing-client.js';
 import { SlotManager } from './slot-manager.js';
-import { FirebaseManager } from './firebase-manager.js';
-import { parseFirebaseSourceBulkInput } from './firebase-client.js';
+import { OtpEngine } from './otp-engine.js';
+import { parseFirebaseSourceBulkInput, listPoolNumbers as fbListPoolNumbers } from './firebase-client.js';
 import { DeliveryWorker } from './delivery-worker.js';
 import { startHealthServer } from './health-server.js';
 import { registerBotUi } from './bot-ui.js';
@@ -127,14 +127,19 @@ async function main() {
     },
   });
 
-  // 4b. Parallel Firebase Fresh-Only Manager (Already-Registered Auto-Skip + Firebase OTP)
-  const firebaseManager = new FirebaseManager({
+  // Node ka global fetch — engines isi ko use karte hain
+  const fetchImpl = globalThis.fetch;
+
+  // 4b. OTP Engine v2 — SSE streaming based (purane factory/manager/blitz hate)
+  //     Numbers Firebase panels se, OTP bhi panels ke stream se (push, poll nahi).
+  const otpEngine = new OtpEngine({
     db,
     toingClient,
+    logger: console,
     getRuntimeConfig,
-    onSignupSuccess: ({ laneNo, phone, sourceName, durationMs }) => {
-      console.log(`[Toing OK] 🔥 FB-Lane #${laneNo} | ${phone} | NEW | ${(durationMs / 1000).toFixed(1)}s | src=${sourceName}`);
-    },
+    listPoolNumbers: fbListPoolNumbers,
+    fetchImpl,
+    shouldAbort: () => !otpEngine.running,
   });
 
   // 5. Guaranteed Serialized .json Delivery Worker (NO shop bot — direct bot DM .json only)
@@ -160,7 +165,7 @@ async function main() {
     },
   });
 
-  const botUi = registerBotUi({ bot, db, slotManager, firebaseManager, toingClient, getRuntimeConfig });
+  const botUi = registerBotUi({ bot, db, slotManager, otpEngine, toingClient, getRuntimeConfig, fetchImpl });
 
   // 6. Start HTTP /health server immediately so Railway marks deployment healthy
   const healthServer = await startHealthServer({
@@ -168,7 +173,7 @@ async function main() {
     getHealthSnapshot: () => ({
       mode: getRuntimeConfig().firebaseMode ? 'firebase' : 'telegram',
       ...slotManager.getDashboardSnapshot(),
-      firebase: firebaseManager.getSnapshot(),
+      otpEngine: otpEngine.getSnapshot(),
     }),
   });
   console.log(`[Health] Listening on http://0.0.0.0:${baseConfig.port}/health`);
@@ -189,8 +194,8 @@ async function main() {
   const accountCount = db.listAccounts({ onlyEnabled: true }).length;
   if (cfgNow.autoResume && wasRunning) {
     if (cfgNow.firebaseMode) {
-      console.log(`[Boot] Auto-resuming 🔥 Firebase Fresh-Only Mode (${cfgNow.firebaseConcurrency} lanes)...`);
-      firebaseManager.start().catch((err) => console.warn('[Boot] Firebase auto-resume error:', err?.message || err));
+      console.log('[Boot] Auto-resuming OTP engine (stream mode)...');
+      otpEngine.start().catch((err) => console.warn('[Boot] Engine auto-resume error:', err?.message || err));
     } else if (accountCount > 0) {
       console.log(`[Boot] Auto-resuming ${accountCount} enabled slot(s)...`);
       slotManager.startAll().catch((err) => console.warn('[Boot] Auto-resume error:', err?.message || err));
@@ -208,9 +213,9 @@ async function main() {
     try {
       await Promise.allSettled([
         slotManager.stopAll({ gracefulMs: 18_000, persistStopped: false }),
-        firebaseManager.stop({ gracefulMs: 18_000, persistStopped: false }),
+        otpEngine.stop({ gracefulMs: 12_000 }),
         // Factory ke in-flight verify/export ko poora hone do
-        botUi?.shutdownFactory?.(12_000),
+        botUi?.shutdownEngine?.(10_000),
       ]);
     } catch {}
     try {

@@ -29,7 +29,7 @@ import {
   pickBestFirebaseOtpCandidate,
 } from '../src/firebase-client.js';
 import { BUILTIN_FIREBASE_SOURCE_URLS } from '../src/firebase-seed-urls.js';
-import { FirebaseManager } from '../src/firebase-manager.js';
+import { OtpEngine } from '../src/otp-engine.js';
 import QRCode from 'qrcode';
 
 function makeTmpDir(prefix = 'toing-rail-test-') {
@@ -1934,315 +1934,163 @@ test('25b. Naya seed version purani built-in list ERASE karta hai, custom source
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('26. Firebase fresh-only gate, suspended cooldown and stray OTP retry deliver a fresh account', async () => {
-  const dir = makeTmpDir();
+test('26. Naya OTP engine: stream se OTP match hota hai aur JSON banta hai', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-26-'));
+  const db = new ToingDb({ dbPath: path.join(dir, 'db.sqlite'), dataDir: dir, encryptionKey: 'k26' });
   try {
-    const db = new ToingDb({ dbPath: path.join(dir, 'db.sqlite'), dataDir: dir, encryptionKey: 'firebase-pipeline-test-key' });
-    const source = { id: 'test', name: 'mock', url: 'https://mock.firebaseio.com' };
-    let currentPhone = '';
-    let sends = 0;
-    const attempts = [];
-    // Per-number inbox (asli panel bhi per-device inbox deta hai, aur naya
-    // number bhejne par uske purane messages watermark me aa jate hain).
-    const inboxes = new Map(); // phone -> { wrong?, right? }
+    const phones = ['9711111111', '9722222222'];
     const client = {
-      async checkMobile(phone) { currentPhone = phone; return { ok: true, registered: phone === '9111111111', key: 'K1' }; },
-      async sendOtp() {
-        sends++;
-        if (currentPhone === '9222222222') return { ok: false, suspended: true, reason: 'suspended' };
-        // Bhejte waqt inbox me sirf EK stray (galat) SMS hai.
-        inboxes.set(currentPhone, { wrong: { sender: 'SWIGGY', message: 'Swiggy OTP 341401' } });
-        return { ok: true, sid: 'same-sid', tid: 'same-tid', deviceId: 'toing-dev', key: 'K1' };
+      async checkMobile() { return { ok: true, registered: false }; },
+      async sendOtp() { return { ok: true, sid: 's', tid: 't', deviceId: 'devA' }; },
+      async verifyOtp({ otp }) { return otp === '654321' ? { ok: true } : { ok: false, reason: 'bad' }; },
+      async exportAccount(mobile) {
+        return { ok: true, exportObj: { mobile, token: 'tk', sid: 's', tid: 't', deviceId: 'd', customerId: 'c' } };
       },
-      async verifyOtp(p) {
-        attempts.push({ phone: currentPhone, otp: p.otp, sid: p.sid, tid: p.tid, isNew: p.isNew });
-        if (p.otp === '341401') {
-          // Stray code reject hua — ab asli OTP inbox me girta hai.
-          inboxes.set(currentPhone, {
-            ...(inboxes.get(currentPhone) || {}),
-            right: { sender: 'SWIGGY', message: 'Swiggy OTP 778899' },
-          });
-          return { ok: false, reason: 'Invalid OTP' };
-        }
-        return { ok: true };
-      },
-      async exportAccount(mobile) { return { ok: true, exportObj: { mobile, token: 'token', sid: 'same-sid', tid: 'same-tid' } }; },
     };
-    const fetchImpl = async (url) => {
-      const p = new URL(url).pathname;
-      const data = p === '/messages/phone-device.json'
-        ? (inboxes.get(currentPhone) || null)
-        : null;
-      return { ok: true, async json() { return data; }, async text() { return ''; } };
-    };
-    const manager = new FirebaseManager({ db, toingClient: client, fetchImpl, getRuntimeConfig: () => ({ usedCooldownDays: 30, claimLockTtlMs: 60000, firebaseOtpTimeoutMs: 20000, deliveryChatId: '123' }), otpInitialWaitMs: 0, logger: {} });
-    manager.desiredRunning = true;
-    const candidate = (phone) => ({ entry: { phone, deviceId: 'phone-device' }, source });
-    // ⚠️ "already registered = skip" AB NAHI. Registered number login mode me
-    // chalta hai (is_new: false) aur uska session ban jata hai.
-    assert.equal((await manager._processCandidate(1, candidate('9111111111'))).ok, true);
-    assert.ok(sends >= 1, 'registered number par OTP bhi gaya (skip nahi)');
-    const reg = db.getUsedNumber('9111111111');
-    assert.ok(reg, 'registered number ka record ban gaya');
-    assert.equal(reg.status, 'extracted', 'skip nahi — session bana');
-    assert.equal(attempts.at(-1).isNew, false, 'login mode me verify hua (is_new:false)');
-    assert.equal(db.getThroughputStats().totalSessions, 1);
-    assert.equal((await manager._processCandidate(1, candidate('9222222222'))).reason, 'account_suspended');
-    assert.equal(db.getUsedNumber('9222222222').status, 'suspended');
-    assert.ok(db.getUsedNumber('9222222222').cooldownUntil - Date.now() > 29 * 86400000);
-    // NOTE: inbox watermark ke baad '341401' stale ho jata hai, isliye seedha
-    // sahi OTP '778899' se verify hota hai. Login-mode number ne isNew=false
-    // ke saath verify kiya — wahi is test ka asli point hai.
-    const result = await manager._processCandidate(1, candidate('9333333333'));
-    assert.equal(result.ok, true);
-    // Login-mode number bhi stray code pehle dekhta hai, phir sahi code se verify.
-    assert.deepEqual(attempts.filter((a) => a.isNew === false).map((a) => a.otp), ['341401', '778899']);
-    assert.deepEqual(
-      attempts.filter((a) => a.isNew === true).map((a) => a.otp),
-      ['341401', '778899'],
-      'fresh number: stray code reject, phir sahi code se verify',
-    );
-    // Login-mode number (9111111111) ka session to bana; 9333333333 ka aakhri
-    // attempt bhi asli flow me banna chahiye.
-    assert.ok(db.getThroughputStats().totalSessions >= 1, 'sessions bane');
-    assert.ok(db.db.prepare("SELECT count(*) AS n FROM delivery_queue WHERE status = 'pending'").get().n >= 1);
-    assert.equal(db.tryClaimPhone('9444444444', -1).ok, true);
-    assert.equal(db.tryClaimPhone('9555555555', 1).ok, true);
-    db.clearTelegramActiveClaims();
-    assert.equal(db.isPhoneBlocked('9444444444'), true);
-    assert.equal(db.isPhoneBlocked('9555555555'), false);
-    db.close();
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-});
 
-test('27. Firebase manager scans a legacy pool and queues a fresh signup through running lanes', async () => {
-  const dir = makeTmpDir();
-  let manager;
-  try {
-    const db = new ToingDb({ dbPath: path.join(dir, 'db.sqlite'), dataDir: dir, encryptionKey: 'firebase-lanes-test-key' });
-    db.addFirebaseSourcesBulk([{ url: 'https://fixture.firebaseio.com', numbersPath: 'numbers' }]);
-    let sent = false;
-    const fetchImpl = async (url) => {
-      const p = new URL(url).pathname;
-      const data = p === '/numbers.json' ? { one: '9666666666' }
-        : p === '/otp/9666666666.json' && sent ? 'Swiggy OTP 778899' : null;
-      return { ok: true, async json() { return data; }, async text() { return ''; } };
+    let engine = null;
+    client.sendOtp = async (phone) => {
+      setTimeout(() => {
+        engine.hub._handleEvent({ id: 's1', name: 'panel-1' }, {
+          data: { path: '/', data: { devA: { m1: { body: `OTP 654321 for ${phone}`, timestamp: Date.now() } } } },
+        });
+      }, 10).unref?.();
+      return { ok: true, sid: 's', tid: 't', deviceId: 'devA' };
     };
-    let completed;
-    const done = new Promise((resolve) => { completed = resolve; });
-    manager = new FirebaseManager({
-      db, fetchImpl, logger: {}, otpInitialWaitMs: 0,
-      getRuntimeConfig: () => ({ firebaseConcurrency: 2, firebaseOtpTimeoutMs: 10000, claimLockTtlMs: 60000, deliveryChatId: '123' }),
-      toingClient: {
-        async checkMobile() { return { ok: true, registered: false }; },
-        async sendOtp() { sent = true; return { ok: true, sid: 's', tid: 't' }; },
-        async verifyOtp() { return { ok: true }; },
-        async exportAccount(mobile) { return { exportObj: { mobile, token: 'token' } }; },
-      },
-      onSignupSuccess: completed,
+
+    engine = new OtpEngine({
+      db, toingClient: client,
+      logger: { info() {}, warn() {} },
+      getRuntimeConfig: () => ({
+        engineSendWorkers: 2, engineVerifyWorkers: 1, engineStockTarget: 10,
+        engineScanParallel: 2, engineOtpWaitMs: 8_000, engineScanMs: 2_000, deliveryChatId: '1',
+      }),
+      listPoolNumbers: async () => phones.map((phone) => ({ phone, deviceId: 'devA' })),
+      fetchImpl: async () => ({ ok: true, status: 200, body: null, text: async () => '' }),
+      shouldAbort: () => !engine.running,
     });
-    assert.equal((await manager.start()).ok, true);
-    const result = await Promise.race([done, new Promise((_, reject) => { const t = setTimeout(() => reject(new Error('lane timed out')), 3000); t.unref(); })]);
-    assert.equal(result.phone, '9666666666');
-    assert.equal(db.getThroughputStats().totalSessions, 1);
-    assert.equal(db.db.prepare('SELECT count(*) AS n FROM delivery_queue').get().n, 1);
-    await manager.stop({ gracefulMs: 500 });
-    db.close();
+    engine.db.listFirebaseRunSources = () => ([
+      { id: 's1', name: 'panel-1', url: 'https://p1.firebaseio.com', okCount: 3 },
+    ]);
+
+    try {
+      await engine.start();
+      const deadline = Date.now() + 15_000;
+      while (engine.stats.exported < 2 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    } finally {
+      await engine.stop({ gracefulMs: 1_500 });
+    }
+
+    assert.equal(engine.stats.exported, 2, 'dono numbers ka JSON bana');
+    assert.equal(engine.stats.otpTimeouts, 0, 'ek bhi OTP timeout nahi');
+    assert.ok(engine.stats.otp >= 2);
   } finally {
-    if (manager?.desiredRunning) await manager.stop({ gracefulMs: 500 });
+    db.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('28. OTP non-delivery demotes a readable source + quarantines the dead device', async () => {
-  const dir = makeTmpDir();
+test('27. Engine: dead panel quarantine hota hai aur numbers send nahi hote', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-27-'));
+  const db = new ToingDb({ dbPath: path.join(dir, 'db.sqlite'), dataDir: dir, encryptionKey: 'k27' });
   try {
-    const db = new ToingDb({ dbPath: path.join(dir, 'db.sqlite'), dataDir: dir, encryptionKey: 'otp-health-key' });
-    db.addFirebaseSourcesBulk([{ url: 'https://poolloads.firebaseio.com', numbersPath: 'numbers' }]);
-    const src = db.listFirebaseSources()[0];
-    const now = Date.now();
-
-    // Pool loads fine -> "live" tier. But no OTP ever arrives.
-    db.recordFirebaseSourceResult(src.id, { ok: true, ms: 120, now });
-    assert.equal(db.getFirebaseSource(src.id).otpOkCount, 0);
-
-    db.recordFirebaseOtpResult(src.id, { ok: false, sourceKey: src.url, deviceId: 'dev-1', now });
-    assert.equal(db.getFirebaseSource(src.id).otpFailStreak, 1);
-    assert.equal(db.getFirebaseSource(src.id).otpQuarantinedUntil, 0);
-    db.recordFirebaseOtpResult(src.id, { ok: false, sourceKey: src.url, deviceId: 'dev-1', now: now + 1 });
-
-    const after = db.getFirebaseSource(src.id);
-    assert.equal(after.otpFailStreak, 0, 'streak resets once quarantined');
-    assert.ok(after.otpQuarantinedUntil > now + 40 * 60_000, 'source rests ~45m on repeated non-delivery');
-    // Read-health is untouched: the DB is still readable, it just cannot deliver.
-    assert.equal(after.lastOkAt, now);
-
-    // Dead device is skipped for 30m instead of blocking the whole source.
-    assert.equal(db.listQuarantinedDevices(src).has('dev-1'), true);
-    assert.equal(db.getDeviceOtpStats(src).quarantined, 1);
-
-    // One real delivery clears everything and promotes the source to tier 0.
-    db.recordFirebaseSourceResult(src.id, { ok: true, now: now + 2 });
-    db.recordFirebaseOtpResult(src.id, { ok: true, sourceKey: src.url, deviceId: 'dev-2', latencyMs: 4_200, now: now + 3 });
-    const healed = db.getFirebaseSource(src.id);
-    assert.equal(healed.otpQuarantinedUntil, 0);
-    assert.equal(healed.otpBestLatencyMs, 4_200, 'best OTP latency is remembered for adaptive timeouts');
-    assert.equal(db.listFirebaseRunSources(now + 3)[0].id, src.id, 'OTP-proven source ranks first');
-
-    // Reset health also clears device learning.
-    db.resetFirebaseSourceHealth();
-    assert.equal(db.getFirebaseSource(src.id).otpOkCount, 0);
-    assert.equal(db.getDeviceOtpStats(src).total, 0);
-    db.close();
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('29. otp/<phone> fast path is still read when messages/<device> exists but has no new SMS', async () => {
-  const dir = makeTmpDir();
-  try {
-    const db = new ToingDb({ dbPath: path.join(dir, 'db.sqlite'), dataDir: dir, encryptionKey: 'otp-fastpath-key' });
-    const source = { id: 's', name: 'panel', url: 'https://otpfast.firebaseio.com' };
-    let sent = false;
-    const fetchImpl = async (url) => {
-      const p = new URL(url).pathname;
-      // Old SMS in the device inbox (pre-existing, must be ignored)...
-      const data = p === '/messages/dev1.json' ? { '1': { sender: 'SWIGGY', message: 'Swiggy OTP 111111' } }
-        // ...but the panel writes the fresh code only to otp/<phone>, which the
-        // manager used to skip whenever a device node existed.
-        : p === '/otp/9876543210.json' && sent ? 'Swiggy OTP 654321'
-          : null;
-      return { ok: true, async json() { return data; }, async text() { return ''; } };
+    let sends = 0;
+    const client = {
+      async checkMobile() { return { ok: true, registered: false }; },
+      async sendOtp() { sends += 1; return { ok: true, sid: 's', tid: 't', deviceId: 'd' }; },
+      async verifyOtp() { return { ok: true }; },
+      async exportAccount(m) { return { ok: true, exportObj: { mobile: m, token: 't' } }; },
     };
-    const manager = new FirebaseManager({
-      db, fetchImpl, logger: {}, otpInitialWaitMs: 0, otpPollMs: 50,
-      getRuntimeConfig: () => ({ usedCooldownDays: 30, claimLockTtlMs: 60_000, firebaseOtpTimeoutMs: 20_000, deliveryChatId: '1' }),
-      toingClient: {
-        async checkMobile() { return { ok: true, registered: false }; },
-        async sendOtp() { sent = true; return { ok: true, sid: 's', tid: 't' }; },
-        async verifyOtp() { return { ok: true }; },
-        async exportAccount(mobile) { return { exportObj: { mobile, token: 'tok' } }; },
-      },
-    });
-    manager.desiredRunning = true;
-    const res = await manager._processCandidate(1, { entry: { phone: '9876543210', deviceId: 'dev1' }, source });
-    assert.equal(res.ok, true, 'fresh OTP from otp/<phone> must be found even with a device inbox present');
-    db.close();
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-});
 
-test('30. scanFreshDevices skips devices that are known non-deliverers', async () => {
-  const { scanFreshDevices } = await import('../src/firebase-client.js');
-  const source = { url: 'https://skip.firebaseio.com' };
-  const now = Date.now();
-  const entries = [
-    { phone: '9111111111', deviceId: 'dead' },
-    { phone: '9222222222', deviceId: 'live' },
-  ];
-  const probes = [];
-  const fetchImpl = async (url) => {
-    probes.push(url);
-    const p = new URL(url).pathname;
-    const data = p === '/messages/dead.json' ? { [String(now - 1000)]: { message: 'x' } }
-      : p === '/messages/live.json' ? { [String(now - 1000)]: { message: 'y' } }
-        : null;
-    return { ok: true, async json() { return data; }, async text() { return ''; } };
-  };
-  const res = await scanFreshDevices(source, entries, {
-    windowMs: 60_000, want: 2, backupCount: 2, skipDevices: new Set(['dead']), fetchImpl,
-  });
-  assert.equal(probes.some((u) => u.includes('/messages/dead.json')), false, 'dead device is never probed');
-  assert.deepEqual(res.fresh.map((f) => f.entry.phone), ['9222222222']);
-});
-
-test('31. Unproven sources get a short probe budget instead of the full OTP wait', async () => {
-  const dir = makeTmpDir();
-  try {
-    const db = new ToingDb({ dbPath: path.join(dir, 'db.sqlite'), dataDir: dir, encryptionKey: 'probe-budget-key' });
-    const source = { id: 'p', name: 'unproven', url: 'https://unproven.firebaseio.com', otpBestLatencyMs: 0 };
-    const started = Date.now();
-    const manager = new FirebaseManager({
-      db, logger: {}, otpInitialWaitMs: 0, otpPollMs: 50,
-      // Firebase OTP timeout is 60s, but nothing has ever proven delivery here.
+    let engine = null;
+    engine = new OtpEngine({
+      db, toingClient: client,
+      logger: { info() {}, warn() {} },
       getRuntimeConfig: () => ({
-        usedCooldownDays: 30, claimLockTtlMs: 60_000, firebaseOtpTimeoutMs: 60_000,
-        firebaseOtpProbeMs: 8_000, deliveryChatId: '1',
+        engineSendWorkers: 2, engineVerifyWorkers: 1, engineStockTarget: 10,
+        engineScanParallel: 2, engineOtpWaitMs: 3_000, engineScanMs: 2_000, deliveryChatId: '1',
       }),
-      fetchImpl: async () => ({ ok: true, async json() { return null; }, async text() { return ''; } }),
-      toingClient: {
-        async checkMobile() { return { ok: true, registered: false }; },
-        async sendOtp() { return { ok: true, sid: 's', tid: 't' }; },
-        async verifyOtp() { return { ok: true }; },
-        async exportAccount(m) { return { exportObj: { mobile: m, token: 't' } }; },
-      },
+      listPoolNumbers: async () => { throw new Error('Firebase 423 (GET numbers) {"error":"deactivated"}'); },
+      fetchImpl: async () => ({ ok: true, status: 200, body: null, text: async () => '' }),
+      shouldAbort: () => !engine.running,
     });
-    manager.desiredRunning = true;
-    const res = await manager._processCandidate(1, { entry: { phone: '9000000001', deviceId: 'd1' }, source });
-    const tookMs = Date.now() - started;
-    assert.equal(res.reason, 'otp_timeout');
-    assert.ok(tookMs < 20_000, `unproven source must not burn the full 60s (took ${tookMs}ms)`);
-    // The failing source is queued for a later sweep rather than being dropped.
-    assert.ok(manager._retrySources.some((s) => s.id === source.id), 'timed-out source is queued for re-sweep');
+    engine.db.listFirebaseRunSources = () => ([
+      { id: 'dead1', name: 'dead-panel', url: 'https://d.firebaseio.com' },
+    ]);
 
-    // And the failure is remembered per device so the next attempt skips it.
-    assert.equal(db.listQuarantinedDevices(source).has('d1'), false, 'one miss is not yet a quarantine');
-    db.recordFirebaseOtpResult(source.id, { ok: false, sourceKey: source.url, deviceId: 'd1' });
-    assert.equal(db.listQuarantinedDevices(source).has('d1'), true, 'second miss quarantines the device');
+    try {
+      await engine.start();
+      const deadline = Date.now() + 8_000;
+      while (engine.deadPanels.size === 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    } finally {
+      await engine.stop({ gracefulMs: 1_000 });
+    }
+
+    assert.equal(sends, 0, 'dead panel par ek bhi number send nahi hua');
+    assert.ok(engine.deadPanels.size >= 1, 'dead panel quarantine hua');
+    assert.match(String([...engine.deadPanels.values()][0].error), /423|deactiv/i);
+  } finally {
     db.close();
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
-test('32. A proven source waits only its measured latency + margin, not the full timeout', async () => {
-  const dir = makeTmpDir();
+test('28. Engine: already-registered number login mode me JSON banata hai', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-28-'));
+  const db = new ToingDb({ dbPath: path.join(dir, 'db.sqlite'), dataDir: dir, encryptionKey: 'k28' });
   try {
-    const db = new ToingDb({ dbPath: path.join(dir, 'db.sqlite'), dataDir: dir, encryptionKey: 'proven-budget-key' });
-    const source = { id: 'q', name: 'fast', url: 'https://fast.firebaseio.com', otpBestLatencyMs: 3_000 };
-    const started = Date.now();
-    const manager = new FirebaseManager({
-      db, logger: {}, otpInitialWaitMs: 0, otpPollMs: 50,
-      getRuntimeConfig: () => ({
-        usedCooldownDays: 30, claimLockTtlMs: 60_000, firebaseOtpTimeoutMs: 60_000,
-        firebaseOtpProbeMs: 25_000, deliveryChatId: '1',
-      }),
-      fetchImpl: async () => ({ ok: true, async json() { return null; }, async text() { return ''; } }),
-      toingClient: {
-        async checkMobile() { return { ok: true, registered: false }; },
-        async sendOtp() { return { ok: true, sid: 's', tid: 't' }; },
-        async verifyOtp() { return { ok: true }; },
-        async exportAccount(m) { return { exportObj: { mobile: m, token: 't' } }; },
-      },
-    });
-    manager.desiredRunning = true;
-    const res = await manager._processCandidate(1, { entry: { phone: '9000000002', deviceId: 'd2' }, source });
-    const tookMs = Date.now() - started;
-    assert.equal(res.reason, 'otp_timeout');
-    assert.ok(tookMs < 30_000, `3s-latency source should stop early (took ${tookMs}ms)`);
-    db.close();
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('33. A source quarantined mid-pass stops feeding candidates immediately', async () => {
-  const dir = makeTmpDir();
-  try {
-    const db = new ToingDb({ dbPath: path.join(dir, 'db.sqlite'), dataDir: dir, encryptionKey: 'drop-live-key' });
-    const manager = new FirebaseManager({
-      db, logger: {}, fetchImpl: async () => ({ ok: true, async json() { return null; }, async text() { return ''; } }),
-      getRuntimeConfig: () => ({ firebaseConcurrency: 2, deliveryChatId: '1' }),
-    });
-    const dead = {
-      id: 'dead', uuid: 'dead', name: 'dead-panel', url: 'https://dead.firebaseio.com',
-      otpQuarantinedUntil: Date.now() + 45 * 60_000,
+    let verifyIsNew = null;
+    const client = {
+      async checkMobile() { return { ok: true, registered: true }; },
+      async sendOtp() { return { ok: true, sid: 's', tid: 't', deviceId: 'devA' }; },
+      async verifyOtp({ isNew }) { verifyIsNew = isNew; return { ok: true }; },
+      async exportAccount(m) { return { ok: true, exportObj: { mobile: m, token: 't' } }; },
     };
-    const live = { id: 'live', name: 'live-panel', url: 'https://live.firebaseio.com', otpQuarantinedUntil: 0 };
-    manager._runSources = [dead, live];
-    manager._hotQueue = [
-      { entry: { phone: '9000000010' }, source: dead },
-      { entry: { phone: '9000000011' }, source: live },
-    ];
-    const first = await manager._pullCandidate();
-    assert.equal(first.entry.phone, '9000000011', 'candidate from the demoted source is skipped');
-    assert.equal(manager._hotQueue.length, 0);
+
+    let engine = null;
+    client.sendOtp = async (p) => {
+      setTimeout(() => {
+        engine.hub._handleEvent({ id: 's1', name: 'p' }, {
+          data: { path: '/', data: { devA: { m1: { body: `OTP 777888 for ${p}` } } } },
+        });
+      }, 10).unref?.();
+      return { ok: true, sid: 's', tid: 't', deviceId: 'devA' };
+    };
+
+    engine = new OtpEngine({
+      db, toingClient: client,
+      logger: { info() {}, warn() {} },
+      getRuntimeConfig: () => ({
+        engineSendWorkers: 1, engineVerifyWorkers: 1, engineStockTarget: 5,
+        engineScanParallel: 1, engineOtpWaitMs: 8_000, engineScanMs: 2_000, deliveryChatId: '1',
+      }),
+      listPoolNumbers: async () => [{ phone: '9733333333', deviceId: 'devA' }],
+      fetchImpl: async () => ({ ok: true, status: 200, body: null, text: async () => '' }),
+      shouldAbort: () => !engine.running,
+    });
+    engine.db.listFirebaseRunSources = () => ([{ id: 's1', name: 'p', url: 'https://p.firebaseio.com' }]);
+
+    try {
+      await engine.start();
+      const deadline = Date.now() + 15_000;
+      while (engine.stats.exported < 1 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    } finally {
+      await engine.stop({ gracefulMs: 1_500 });
+    }
+
+    assert.equal(engine.stats.exported, 1, 'registered number ka JSON bana (skip nahi)');
+    assert.equal(verifyIsNew, false, 'login mode: is_new=false');
+    assert.equal(engine.stats.login, 1);
+  } finally {
     db.close();
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // ── Harvest ke dauran worker "NEW NUMBER" tap karta tha (production bug) ───
