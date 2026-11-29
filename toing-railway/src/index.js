@@ -160,7 +160,7 @@ async function main() {
     },
   });
 
-  registerBotUi({ bot, db, slotManager, firebaseManager, toingClient, getRuntimeConfig });
+  const botUi = registerBotUi({ bot, db, slotManager, firebaseManager, toingClient, getRuntimeConfig });
 
   // 6. Start HTTP /health server immediately so Railway marks deployment healthy
   const healthServer = await startHealthServer({
@@ -209,6 +209,8 @@ async function main() {
       await Promise.allSettled([
         slotManager.stopAll({ gracefulMs: 18_000, persistStopped: false }),
         firebaseManager.stop({ gracefulMs: 18_000, persistStopped: false }),
+        // Factory ke in-flight verify/export ko poora hone do
+        botUi?.shutdownFactory?.(12_000),
       ]);
     } catch {}
     try {

@@ -380,16 +380,91 @@ export class RegistrationFactory {
 
   // Stock khali ho to bhi chalti rahe — background refill loop
   async _stockLoop() {
+    let emptyScans = 0;
     while (!this._aborted()) {
       const cfg = this.getRuntimeConfig();
       const want = clamp(cfg.factoryStockTarget ?? 80, 5, 5_000);
+      let added = 0;
       try {
-        if (this.stock.size < want) await this._refillStock({ want });
+        if (this.stock.size < want) added = await this._refillStock({ want });
       } catch (err) {
         this._log('error', `stock: ${String(err?.message || err).slice(0, 100)}`);
       }
+
+      // ⚠️ PROD PROBLEM: pool khatam hone par factory chup-chaap "idle" dikhati
+      // rahti thi — owner ko pata hi nahi chalta tha ki kyun 0/min hai.
+      // Ab exhaustion detect hota hai aur panel exact reason + agla free
+      // number ka waqt batata hai.
+      const pipelineEmpty = this.stock.size === 0
+        && this.queues.send.size === 0
+        && this.queues.receive.size === 0
+        && this.queues.verify.size === 0;
+
+      if (pipelineEmpty && added === 0) {
+        emptyScans += 1;
+        if (emptyScans >= 3 && !this.exhausted) {
+          this.exhausted = true;
+          this.exhaustedAt = Date.now();
+          const diag = this._diagnoseExhaustion();
+          this._log('warn', `🪫 POOL KHATAM — ${diag.reason} (${diag.blocked} numbers blocked, agla free: ${diag.nextFreeIn})`);
+          this._setActivity('__pool__', STAGES.FAIL, { detail: diag.reason });
+        } else if (this.exhausted && emptyScans % 15 === 0) {
+          // Har ~20s me dobara check (shayad cooldown khatam ho gaya ho)
+          const diag = this._diagnoseExhaustion();
+          if (diag.free > 0) {
+            this.exhausted = false;
+            this._log('info', `♻️ Pool wapas zinda — ${diag.free} numbers free ho gaye, scanning dobara`);
+          }
+        }
+        this._exhaustionDiag = this._diagnoseExhaustion();
+        // Pool khatam hone par 8s ka slow poll — bekaar Firebase load nahi
+        await sleep(8_000);
+        continue;
+      }
+
+      if (added > 0 || this.stock.size > 0) {
+        if (this.exhausted) this._log('info', '♻️ Pool refill hua — factory dobara chalu');
+        this.exhausted = false;
+        emptyScans = 0;
+      }
       await sleep(this.stock.size === 0 ? 1_200 : 800);
     }
+  }
+
+  // Pool khatam kyun hua — numbers ka hisaab + agla free kab.
+  _diagnoseExhaustion() {
+    const now = Date.now();
+    const out = { blocked: 0, free: 0, nextFreeIn: 'kabhi nahi', reason: 'Pool me naye number nahi mile', sources: 0 };
+    try {
+      const row = this.db.db.prepare(
+        'SELECT COUNT(*) AS total, '
+        + 'SUM(CASE WHEN cooldown_until > ? THEN 1 ELSE 0 END) AS cooling '
+        + 'FROM used_numbers',
+      ).get(now) || {};
+      out.blocked = Number(row.cooling || 0);
+      const total = Number(row.total || 0);
+      out.free = Math.max(0, total - out.blocked);
+
+      const next = this.db.db.prepare(
+        'SELECT MIN(cooldown_until) AS nx FROM used_numbers WHERE cooldown_until > ?',
+      ).get(now) || {};
+      const nx = Number(next.nx || 0);
+      if (nx > now) {
+        const mins = Math.ceil((nx - now) / 60_000);
+        out.nextFreeIn = mins >= 60 ? `${Math.ceil(mins / 60)}h` : `${mins}m`;
+      }
+    } catch { /* DB best-effort */ }
+
+    try { out.sources = this.db.listFirebaseRunSources().length; } catch { out.sources = 0; }
+
+    if (out.blocked > 0) {
+      out.reason = `${out.blocked} numbers cooldown par hain, koi naya nahi mila`;
+    } else if (!out.sources) {
+      out.reason = 'Koi Firebase source nahi hai';
+    } else if (this._lastPoolError) {
+      out.reason = `Pool scan fail: ${this._lastPoolError}`;
+    }
+    return out;
   }
 
   // ── STAGE 1: PROBE — check_mobile se mode decide ─────────────────────────
@@ -612,6 +687,46 @@ export class RegistrationFactory {
   // Pehle ye loop ticket-by-ticket `await` karta tha — 60 pending tickets aur
   // 1-2s per Firebase fetch ka matlab aakhri ticket ka deadline nikal jata tha,
   // isliye logs me 60 numbers ek hi second me `(0 polls)` timeout ho gaye.
+  // Ek poll round ke liye shared fetch cache.
+  //
+  // ⚠️ PROD PROBLEM: ek panel (deviceId) apne saare OTP ek hi node
+  // `messages/<deviceId>` par likhta hai. Pehle har ticket apna alag
+  // fetch karta tha — 20 tickets = 20 IDENTICAL requests, har ek 1-2s.
+  // Isi wajah se 4s ka per-ticket budget khatam ho jata tha aur OTP milne
+  // se pehle timeout ho jata tha ("0 sessions" ka asli karan).
+  //
+  // Ab ek round me same URL sirf EK baar jaata hai aur baaki tickets uska
+  // result share karte hain. 20 tickets = 1-2 requests.
+  _makeRoundFetch(ttlMs = 2_000) {
+    const cache = new Map(); // url -> { at, text }
+    const base = this.fetchImpl;
+    const self = this;
+    return async function roundFetch(url, init) {
+      const key = String(url);
+      const hit = cache.get(key);
+      const now = Date.now();
+      if (hit && now - hit.at < ttlMs) {
+        return {
+          ok: hit.ok,
+          status: hit.status,
+          text: async () => hit.text,
+          json: async () => JSON.parse(hit.text),
+        };
+      }
+      const res = await base(url, init);
+      // Body ek hi baar padho — original caller ke liye clone ki zaroorat nahi
+      const text = await res.text();
+      cache.set(key, { at: now, text, ok: res.ok, status: res.status });
+      self.stats.pollsShared = (self.stats.pollsShared || 0) + 1;
+      return {
+        ok: res.ok,
+        status: res.status,
+        text: async () => text,
+        json: async () => JSON.parse(text),
+      };
+    };
+  }
+
   async _pollGroup(source, tickets) {
     const cfg = this.getRuntimeConfig();
     const acceptAnyAfterMs = clamp(cfg.factoryAcceptAnyMs ?? 18_000, 0, 60_000);
@@ -631,6 +746,9 @@ export class RegistrationFactory {
         live.push(ticket);
       }
       if (!live.length) break;
+
+      // Har round ka apna fetch cache — 20 tickets, 1-2 requests
+      const roundFetch = this._makeRoundFetch(2_000);
 
       await Promise.all(live.map(async (ticket) => {
         if (this._aborted()) return;
@@ -655,7 +773,7 @@ export class RegistrationFactory {
             sinceTs: ticket.sentAt - 15_000,
             allowStale: true,
             shouldAbort: () => this._aborted(),
-            fetchImpl: this.fetchImpl,
+            fetchImpl: roundFetch,
           });
 
           if (res?.aborted || this._aborted()) return;
@@ -930,6 +1048,8 @@ export class RegistrationFactory {
       stats: { ...this.stats },
       panels: this.panels.snapshot(),
       lastPoolError: this._lastPoolError,
+      exhausted: Boolean(this.exhausted),
+      exhaustion: this._exhaustionDiag || null,
       recent: this.events.slice(-10),
     };
   }

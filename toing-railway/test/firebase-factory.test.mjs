@@ -438,3 +438,83 @@ test('factory: 60 numbers ka backlog ho to bhi koi ticket 0 polls par timeout na
     db.close();
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// ── REGRESSION: ek panel ke 20 numbers = 20 identical Firebase fetch ──────
+// Prod me ek hi deviceId ke saare OTP `messages/<deviceId>` par aate hain.
+// Har ticket apna fetch karta tha -> 20 duplicate requests, har ek 1-2s.
+// Isse per-ticket budget khatam aur OTP milne se pehle timeout.
+test('factory: ek round me shared fetch — 20 tickets 1-2 requests me niptate hain', async () => {
+  const dir = tmp();
+  try {
+    const db = new ToingDb({ dbPath: path.join(dir, 'db.sqlite'), dataDir: dir, encryptionKey: 'fac-9' });
+    // Sab numbers ek hi panel par — prod ka exact scenario
+    const phones = Array.from({ length: 20 }, (_, i) => `97500000${String(i).padStart(2, '0')}`);
+    const world = makeWorld({ phones, otpDelayMs: 50, deviceOf: () => 'panelSame' });
+
+    // Har waitForOtpCode call ka fetchImpl capture karo
+    const captured = [];
+    const origWait = world.waitForOtpCode;
+    world.waitForOtpCode = async (src, phone, opts = {}) => {
+      captured.push({ phone, fetchImpl: opts.fetchImpl });
+      return origWait(src, phone, opts);
+    };
+
+    const f = makeFactory(db, world, {
+      factoryProbeWorkers: 2,
+      factorySendWorkers: 4,
+      factoryReceiveWorkers: 2,
+      factoryPollParallel: 20,
+      factoryMaxPending: 40,
+      factoryStockTarget: 30,
+    });
+
+    try {
+      await f.start();
+      await waitFor(() => f.getSnapshot().stats.exported >= 8, { label: '8 sessions', timeoutMs: 30_000 });
+    } finally {
+      await f.stop({ gracefulMs: 1_500 });
+    }
+
+    assert.ok(captured.length > 0, 'poll hua hi nahi');
+
+    // Sabse zaroori: sab tickets ko WAHI ek function mila hona chahiye
+    // (per-round shared fetch), na ki har ticket ko alag identity.
+    const distinctFetchers = new Set(captured.map((c) => c.fetchImpl));
+    assert.ok(
+      distinctFetchers.size < captured.length,
+      `har ticket ka alag fetchImpl hai (${distinctFetchers.size}/${captured.length}) — cache nahi lag raha`,
+    );
+    assert.equal(distinctFetchers.size, 1, 'ek round me ek hi shared fetch hona chahiye');
+
+    const snap = f.getSnapshot();
+    assert.ok(snap.stats.exported >= 8, `sessions ${snap.stats.exported}`);
+    db.close();
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('factory: pool khatam ho to exhausted flag + diagnosis aata hai', async () => {
+  const dir = tmp();
+  try {
+    const db = new ToingDb({ dbPath: path.join(dir, 'db.sqlite'), dataDir: dir, encryptionKey: 'fac-10' });
+    const phones = ['9760000001', '9760000002'];
+    const world = makeWorld({ phones, otpDelayMs: 60_000 });
+    const f = makeFactory(db, world, { factoryStockTarget: 5, factoryMaxPending: 10 });
+
+    try {
+      await f.start();
+      // Pipeline khali hone do (OTP kabhi nahi aayega, timeout ke baad stock
+      // dobara wahi do numbers try karega jo cooldown par chale jayenge).
+      await waitFor(() => f.getSnapshot().exhausted === true, { label: 'exhausted', timeoutMs: 40_000 });
+    } finally {
+      await f.stop({ gracefulMs: 1_000 });
+    }
+
+    const snap = f.getSnapshot();
+    assert.equal(snap.exhausted, true, 'exhausted flag set hona chahiye');
+    assert.ok(snap.exhaustion, 'diagnosis object hona chahiye');
+    assert.ok(snap.exhaustion.reason, 'reason hona chahiye');
+    assert.equal(typeof snap.exhaustion.blocked, 'number');
+    assert.ok(snap.exhaustion.nextFreeIn, 'nextFreeIn hona chahiye');
+    db.close();
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
