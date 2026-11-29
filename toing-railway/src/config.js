@@ -124,6 +124,13 @@ export function loadConfig(env = process.env) {
     factoryQueueHardCapMs: envInt(env, 'FACTORY_QUEUE_HARD_CAP_MS', 300_000, 30_000, 900_000),
     // Receive workers: 2 se badha kar 6 — ek worker ek hi source poll karta hai.
     factoryReceiveBurst: envInt(env, 'FACTORY_RECEIVE_BURST', 40, 1, 200),
+    // Kitne sources PARALLEL scan honge. 983 sources ke saath serial scan
+    // ghante lega — isliye default 32.
+    factoryPoolScanParallel: envInt(env, 'FACTORY_POOL_SCAN_PARALLEL', 32, 1, 128),
+    // Ek pool scan ka timeout. Dead panel par 20s waste na karo.
+    factoryPoolScanMs: envInt(env, 'FACTORY_POOL_SCAN_MS', 6_000, 2_000, 40_000),
+    // Source health sweep ka parallelism
+    sweepConcurrency: envInt(env, 'SWEEP_CONCURRENCY', 24, 1, 128),
     // Short "prove it" wait used for sources/devices that have never delivered
     // an OTP. Full timeout is reserved for panels that already proved delivery.
     firebaseOtpProbeMs: envInt(env, 'FIREBASE_OTP_PROBE_MS', 25_000, 8_000, 120_000),

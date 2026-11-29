@@ -627,3 +627,90 @@ test('factory: isDeadSourceError permanent errors ko pakadta hai, transient ko n
   assert.equal(isDeadSourceError('Firebase 429 rate limited'), false);
   assert.equal(isDeadSourceError(''), false);
 });
+
+// ── CRITICAL: 983 sources serial scan = hours. Must be parallel. ─────────
+// Prod me 983 source the aur `_refillStock` ek-ek ko 20s timeout se try karta
+// tha. Ek scan me ~5 ghante lag sakte the, isliye stock hamesha khali.
+test('factory: 200 sources parallel scan hote hain, serial nahi', async () => {
+  const dir = tmp();
+  try {
+    const db = new ToingDb({ dbPath: path.join(dir, 'db.sqlite'), dataDir: dir, encryptionKey: 'fac-12' });
+
+    // 200 "panels" — har ek 100ms leta hai
+    let peakConcurrency = 0;
+    let active = 0;
+    const sources = Array.from({ length: 200 }, (_, i) => ({
+      id: `src-${i}`, name: `panel-${i}`, url: `https://p${i}.firebaseio.com`,
+    }));
+
+    const f = new RegistrationFactory({
+      db,
+      toingClient: { async checkMobile() { return { ok: true, registered: false }; } },
+      logger: { info() {}, warn() {} },
+      getRuntimeConfig: () => ({ factoryStockTarget: 40, factoryMaxPending: 50 }),
+      listPoolNumbers: async (source) => {
+        active += 1;
+        peakConcurrency = Math.max(peakConcurrency, active);
+        await new Promise((r) => setTimeout(r, 100));
+        active -= 1;
+        // Har panel 2 numbers deta hai
+        const n = String(source.id).replace('src-', '');
+        return [
+          { phone: `9800${String(n).padStart(2, '0')}0001`, deviceId: `dev-${n}` },
+          { phone: `9800${String(n).padStart(2, '0')}0002`, deviceId: `dev-${n}` },
+        ];
+      },
+      snapshotSeenOtpState: async () => ({ ids: new Set(), codes: new Set() }),
+      waitForOtpCode: async () => ({ ok: false, timeout: true }),
+      shouldAbort: () => false,
+    });
+    f.db.listFirebaseRunSources = () => sources;
+
+    const t0 = Date.now();
+    const added = await f._refillStock({ want: 40 });
+    const elapsed = Date.now() - t0;
+
+    assert.ok(added > 0, 'kai numbers add hone chahiye');
+    assert.ok(
+      peakConcurrency >= 10,
+      `parallel scan nahi hua — peak concurrency sirf ${peakConcurrency} (serial ho raha hai)`,
+    );
+    // 200 sources x 100ms serial = 20s. Parallel me kaafi kam.
+    assert.ok(elapsed < 5_000, `scan bahut slow (${elapsed}ms) — 983 sources par ye ghante lega`);
+    db.close();
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ── Dead panel ka same message baar baar nahi aana chahiye ──────────────
+test('factory: dead panel ka warning ek hi baar aata hai (spam nahi)', async () => {
+  const dir = tmp();
+  try {
+    const db = new ToingDb({ dbPath: path.join(dir, 'db.sqlite'), dataDir: dir, encryptionKey: 'fac-13' });
+    const warnings = [];
+    const source = { id: 'dead-1', name: 'admin-no-056', url: 'https://dead.firebaseio.com' };
+
+    const f = new RegistrationFactory({
+      db,
+      toingClient: { async checkMobile() { return { ok: true, registered: false }; } },
+      logger: {
+        info() {},
+        warn(msg) { warnings.push(String(msg)); },
+        error(msg) { warnings.push(String(msg)); },
+      },
+      getRuntimeConfig: () => ({ factoryStockTarget: 20 }),
+      listPoolNumbers: async () => { throw new Error('Firebase 401 (GET numbers) {"error":"Permission denied"}'); },
+      snapshotSeenOtpState: async () => ({ ids: new Set(), codes: new Set() }),
+      waitForOtpCode: async () => ({ ok: false, timeout: true }),
+      shouldAbort: () => false,
+    });
+    f.db.listFirebaseRunSources = () => [source];
+
+    // 6 baar scan karo
+    for (let i = 0; i < 6; i++) await f._refillStock({ want: 20 });
+
+    const deathMsgs = warnings.filter((w) => /DEAD PANEL/.test(w));
+    assert.equal(deathMsgs.length, 1, `dead panel ka message ${deathMsgs.length} baar aaya — ek hi baar aana chahiye`);
+    assert.equal(f.getSnapshot().deadSources, 1);
+    db.close();
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
