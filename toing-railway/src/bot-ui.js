@@ -807,6 +807,7 @@ export function registerBotUi({ bot, db, slotManager, otpEngine = null, toingCli
     const st = snap.stats;
     const c = snap.counts;
     const hub = snap.hub || {};
+    const slotSnap = slotManager.getDashboardSnapshot();
 
     lines.push(
       snap.running ? '🟢 <b>RUNNING</b>' : '⚪️ <b>STOPPED</b>',
@@ -824,6 +825,12 @@ export function registerBotUi({ bot, db, slotManager, otpEngine = null, toingCli
       `📡 <b>STREAMS</b> — ${hub.open || 0} open / ${hub.streams || 0} total`,
       `📨 events ${hub.events || 0} · 🧾 messages ${hub.messages || 0} · 🔑 codes ${hub.codes || 0}`,
       `✅ matched ${hub.matched || 0} · ⏳ waiting ${hub.waiting || 0}`,
+      '',
+      // Dono pipeline alag hain — slots ki halat yahan bhi dikhni chahiye.
+      `👥 <b>SLOTS</b> — ${slotSnap.runningCount || 0} chal rahe / ${slotSnap.totalSlots || 0} (🟢 ${slotSnap.readyCount || 0} · ⏳ ${slotSnap.cooldownCount || 0} · ⛔ ${slotSnap.deadCount || 0})`,
+      `🕐 slots se JSON — 1h: <b>${slotSnap.throughput?.last1h ?? 0}</b> · run: <b>${slotSnap.createdInRun ?? 0}</b>`,
+      '',
+      `📊 <b>TOTAL JSON</b> (engine + slots): <b>${(st.exported || 0) + (slotSnap.createdInRun || 0)}</b>`,
       '',
       `⚠️ fails: send ${st.sendFails} · verify ${st.verifyFails} · export ${st.exportFails} · OTP timeout ${st.otpTimeouts}`,
     );

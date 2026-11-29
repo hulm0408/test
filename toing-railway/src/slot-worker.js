@@ -245,7 +245,11 @@ export class SlotWorker {
   // Called by SlotManager watchdog if a socket hangs silently beyond slotStuckTimeoutMs
   async forceRecover(reason = 'watchdog_stuck') {
     if (!this.running) return;
-    console.warn(`[Slot #${this.account.slotNo}] Watchdog recovery triggered (${reason}, stage=${this.stage})`);
+    // ⚠️ Same stage chhodna zaroori hai: warna `stageStartedAt` purana hi
+    // rehta hai aur watchdog har 30s tick par isi slot ko dobara "stuck"
+    // bata kar recover karta rehta tha (production me 200s+ tak loop).
+    this._setStage('recovering', '');
+    console.warn(`[Slot #${this.account.slotNo}] Watchdog recovery triggered (${reason})`);
     this._cycleAborted = true;
     if (this.currentPhone) {
       this.db.releaseClaim(this.currentPhone, this.account.id);
@@ -256,6 +260,30 @@ export class SlotWorker {
     if (oldClient) {
       try { await oldClient.disconnect(); } catch {}
     }
+  }
+
+  // Recovery ke baad bhi cycle wapas na aaye to loop ko zabardasti restart karo.
+  // Wajah: kabhi-kabhi socket disconnect hone par bhi pending promise resolve
+  // nahi hota, aur worker hamesha ke liye 'recovering' me baith jata hai.
+  async hardRestart() {
+    if (!this.running || this.healthStatus === 'dead') return false;
+    console.warn(`[Slot #${this.account.slotNo}] Hard restart (recovery me atka tha)`);
+    this.stopRequested = true;
+    this._cycleAborted = true;
+    this._wakeCooldown = true;
+    const oldClient = this.client;
+    this.client = null;
+    if (oldClient) {
+      try { await oldClient.disconnect(); } catch { /* ignore */ }
+    }
+    // Purana loop chhod do — naya loop naye sire se chalega.
+    this._loopPromise = null;
+    this.running = false;
+    this.stopRequested = false;
+    this._cycleAborted = false;
+    this._setStage('idle', '');
+    this.start();
+    return true;
   }
 
   async _sleepInterruptible(ms, { wakeOnCooldownReset = false } = {}) {

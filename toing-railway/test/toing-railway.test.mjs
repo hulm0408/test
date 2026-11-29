@@ -2149,3 +2149,46 @@ test('client: solo hold ke dauran claimFreshNumber NEW NUMBER tap nahi karta', a
   assert.equal(clicked, 0, 'release ke baad bhi purana worker call click nahi karta');
   assert.equal(client._soloOwner, '');
 });
+
+// ── Production regression: watchdog recovery loop ──────────────────────────
+// Logs me har 30s: "Slot #13 Watchdog recovery triggered (stuck_claiming_232s)".
+// Wajah: forceRecover stage ko nahi badalta tha, isliye watchdog usi slot ko
+// tick ke baad dobara "stuck" dekhta rehta tha. 15 slots me se kuch slot
+// hamesha ke liye kaam karna band kar dete the.
+test('38. Watchdog recovery ke baad stage badalta hai (loop fix)', async () => {
+  const worker = new SlotWorker({
+    account: { id: 41, slotNo: 41, label: 'wd-slot', enabled: true },
+    db: { releaseClaim() {}, updateAccountHealth() {}, recordMetric() {} },
+    getRuntimeConfig: () => ({ slotStuckTimeoutMs: 75_000 }),
+    toingClient: {},
+    logger: { info() {}, warn() {} },
+  });
+
+  worker.running = true;
+  worker._setStage('claiming', '9876543210');
+  await worker.forceRecover('stuck_claiming_100s');
+
+  assert.equal(worker.stage, 'recovering', 'recovery ke baad stage badalna chahiye');
+  assert.notEqual(worker.stage, 'claiming', 'wahi stage nahi rehna chahiye (warna loop)');
+  assert.equal(worker.currentPhone, '', 'phone release hona chahiye');
+});
+
+test('39. Hard restart: recovering me atka slot naye sire se chalta hai', async () => {
+  let started = 0;
+  const worker = new SlotWorker({
+    account: { id: 42, slotNo: 42, label: 'wd-slot-2', enabled: true },
+    db: { releaseClaim() {}, updateAccountHealth() {}, recordMetric() {} },
+    getRuntimeConfig: () => ({ slotStuckTimeoutMs: 75_000 }),
+    toingClient: {},
+    logger: { info() {}, warn() {} },
+  });
+  worker.start = () => { started += 1; worker.running = true; };
+  worker.running = true;
+  worker._setStage('recovering', '');
+
+  const ok = await worker.hardRestart();
+  assert.equal(ok, true, 'hardRestart chalta chahiye');
+  assert.equal(worker.stage, 'idle', 'stage reset hona chahiye');
+  assert.equal(started, 1, 'loop dobara start hona chahiye');
+  assert.equal(worker.running, true);
+});

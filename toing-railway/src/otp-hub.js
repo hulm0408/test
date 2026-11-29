@@ -150,7 +150,7 @@ export class OtpHub {
     return this.streams.size;
   }
 
-  _openStream(source, key) {
+  _openStream(source, key, { quiet = false } = {}) {
     const stream = new FirebaseStream({
       source,
       nodePath: String(source?.messagesPath || 'messages').trim() || 'messages',
@@ -169,7 +169,9 @@ export class OtpHub {
     stream.start();
     this.streams.set(key, stream);
     this.stats.streams = this.streams.size;
-    this.logger?.info?.(`[OTP-Hub] stream khula — ${source?.name || key} (${this.streams.size} total)`);
+    if (!quiet) {
+      this.logger?.info?.(`[OTP-Hub] stream khula — ${source?.name || key} (${this.streams.size} total)`);
+    }
     return stream;
   }
 
@@ -182,11 +184,19 @@ export class OtpHub {
   // Naya stream add hote hi chalu karo (source baad me add hua ho).
   syncPanels(sources = []) {
     const wanted = new Set();
+    let opened = 0;
     for (const source of sources) {
       const key = String(source?.id ?? source?.url ?? '');
       if (!key) continue;
       wanted.add(key);
-      if (!this.streams.has(key)) this._openStream(source, key);
+      if (!this.streams.has(key)) {
+        this._openStream(source, key, { quiet: true });
+        opened += 1;
+      }
+    }
+    if (opened > 0) {
+      // Ek line — 800 panels ke liye 800 lines nahi (Railway 500 logs/sec).
+      this.logger?.info?.(`[OTP-Hub] +${opened} naye stream khule (total ${this.streams.size})`);
     }
     // Hatt gaye sources band karo
     for (const [key, stream] of [...this.streams.entries()]) {
@@ -337,18 +347,18 @@ export class OtpHub {
   }
 
   // Stale streams ko band karke dobara kholo.
-  revalidateStreams(sources = []) {
+  // Sirf wo stream restart karo jo WAQAI stale hai (OPEN tha aur 2 min se
+  // koi event/keep-alive nahi aaya).
+  //
+  // ⚠️ Pehle yahan streams ko delete karke naya object banaya jata tha — har
+  // 30s me 40-800 stream "khula" log karta tha aur Firebase par connection
+  // churn hota tha. Ab usi object ko abort karke wapas connect karte hain.
+  revalidateStreams(_sources = []) {
     let restarted = 0;
-    for (const [key, stream] of [...this.streams.entries()]) {
+    for (const stream of this.streams.values()) {
       if (!stream.isStale()) continue;
-      if (stream.state === STREAM_STATE.FAILED) continue; // already dead
-      this.streams.delete(key);
-      stream.stop().catch(() => {});
-      const source = sources.find((s) => String(s?.id ?? s?.url ?? '') === key);
-      if (source) {
-        this._openStream(source, key);
-        restarted += 1;
-      }
+      if (stream.state === STREAM_STATE.FAILED) continue; // permanently dead
+      if (stream.restart()) restarted += 1;
     }
     return restarted;
   }

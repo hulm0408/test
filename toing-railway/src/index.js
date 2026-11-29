@@ -190,17 +190,25 @@ async function main() {
 
   // 9. Auto-resume active mode if cluster was running before Railway restart/redeploy
   const cfgNow = getRuntimeConfig();
-  const wasRunning = db.getSetting('running', false);
   const accountCount = db.listAccounts({ onlyEnabled: true }).length;
-  if (cfgNow.autoResume && wasRunning) {
-    if (cfgNow.firebaseMode) {
-      console.log('[Boot] Auto-resuming OTP engine (stream mode)...');
-      otpEngine.start().catch((err) => console.warn('[Boot] Engine auto-resume error:', err?.message || err));
-    } else if (accountCount > 0) {
-      console.log(`[Boot] Auto-resuming ${accountCount} enabled slot(s)...`);
-      slotManager.startAll().catch((err) => console.warn('[Boot] Auto-resume error:', err?.message || err));
-    }
-  } else {
+
+  // ── DONO INDEPENDENT HAIN ──────────────────────────────────────────────
+  //   OTP ENGINE = Firebase se number + OTP (stream)
+  //   SLOTS      = Telegram accounts se JSON
+  // Ye do alag cheezein hain aur SAATH chal sakti hain. Pehle `if/else`
+  // tha — engine start karte hi slots band ho jate the (aur ulta bhi).
+  const engineWasRunning = db.getSetting('engineRunning', false);
+  const slotsWereRunning = db.getSetting('running', false);
+
+  if (cfgNow.autoResume && engineWasRunning) {
+    console.log('[Boot] Auto-resuming OTP engine (stream mode)...');
+    otpEngine.start().catch((err) => console.warn('[Boot] Engine auto-resume error:', err?.message || err));
+  }
+  if (cfgNow.autoResume && slotsWereRunning && accountCount > 0) {
+    console.log(`[Boot] Auto-resuming ${accountCount} enabled slot(s)...`);
+    slotManager.startAll().catch((err) => console.warn('[Boot] Slot auto-resume error:', err?.message || err));
+  }
+  if (!(cfgNow.autoResume && (engineWasRunning || slotsWereRunning))) {
     console.log(`[Boot] Ready (mode=${cfgNow.firebaseMode ? 'firebase' : 'telegram'}, slots=${accountCount}, fbSources=${fbSeedRes.total}). Send /start in Telegram to launch.`);
   }
 
