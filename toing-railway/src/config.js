@@ -131,6 +131,18 @@ export function loadConfig(env = process.env) {
     factoryPoolScanMs: envInt(env, 'FACTORY_POOL_SCAN_MS', 6_000, 2_000, 40_000),
     // Source health sweep ka parallelism
     sweepConcurrency: envInt(env, 'SWEEP_CONCURRENCY', 24, 1, 128),
+    // ── OTP ENGINE v2 (stream based) ──────────────────────────────────────
+    // Kitty numbers ek saath pipeline me (probe + send_otp).
+    engineSendWorkers: envInt(env, 'ENGINE_SEND_WORKERS', 8, 1, 100),
+    engineVerifyWorkers: envInt(env, 'ENGINE_VERIFY_WORKERS', 6, 1, 100),
+    // Stock me kitne numbers rakhein.
+    engineStockTarget: envInt(env, 'ENGINE_STOCK_TARGET', 120, 5, 5_000),
+    // Pool scan parallelism — 983 sources ke liye zaroori.
+    engineScanParallel: envInt(env, 'ENGINE_SCAN_PARALLEL', 24, 1, 128),
+    engineScanMs: envInt(env, 'ENGINE_SCAN_MS', 8_000, 2_000, 40_000),
+    // OTP ka safety wait. SSE push se aata hai, isliye ye sirf safety net hai
+    // — 3 min default (polling nahi hoti, sirf promise wait).
+    engineOtpWaitMs: envInt(env, 'ENGINE_OTP_WAIT_MS', 180_000, 10_000, 600_000),
     // Short "prove it" wait used for sources/devices that have never delivered
     // an OTP. Full timeout is reserved for panels that already proved delivery.
     firebaseOtpProbeMs: envInt(env, 'FIREBASE_OTP_PROBE_MS', 25_000, 8_000, 120_000),
