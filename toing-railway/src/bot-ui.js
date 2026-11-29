@@ -893,6 +893,19 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
     }
     const cfg = getRuntimeConfig();
     factoryState.running = true;
+
+    // ⚠️ PROD BUG: factory ke saath legacy `#[Slot]` lanes bhi chal rahi thi.
+    // Dono ek hi numbers pool / Firebase sources par claim race karti thi aur
+    // logs me `⏭ SKIP … used_cooldown` + `CLAIM_FAIL` ka spam bharta tha.
+    // Factory hi main engine hai — legacy lanes ko clean stop karo.
+    let legacyStopped = false;
+    if (firebaseManager?.running) {
+      try {
+        await firebaseManager.stop({ gracefulMs: 10_000, persistStopped: true });
+        legacyStopped = true;
+      } catch { /* legacy stop best-effort */ }
+    }
+
     const engine = makeFactoryEngine();
     factoryState.engine = engine;
 
@@ -912,6 +925,7 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
       '',
       '🔑 <b>Existing numbers bhi chalenge</b> — login mode me session banega.',
       '🚫 Koi "already registered = skip" nahi.',
+      legacyStopped ? '🛑 Purane legacy lanes band kar diye — ab sirf factory chalegi.' : '',
       '',
       '📊 Live progress dekhne ke liye /factory',
     ].join('\n'), { parse_mode: 'HTML' });
@@ -1346,6 +1360,21 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
     await ctx.answerCbQuery('Shuru…').catch(() => {});
     await runFactory(ctx);
   });
+
+  // Factory chalti hai to legacy engine ko start hone se roko (ek hi time par
+  // ek hi engine — warna numbers aur sources dono par race hoti hai).
+  function legacyStartBlocked() {
+    return factoryState.running === true;
+  }
+  if (firebaseManager) {
+    const origStart = firebaseManager.start.bind(firebaseManager);
+    firebaseManager.start = async (...args) => {
+      if (legacyStartBlocked()) {
+        return { ok: false, reason: 'factory_running', blocked: true };
+      }
+      return origStart(...args);
+    };
+  }
 
   bot.action('factory_stop', async (ctx) => {
     await ctx.answerCbQuery('Rok rahe hain…').catch(() => {});
