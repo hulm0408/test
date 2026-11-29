@@ -447,13 +447,37 @@ export class RegistrationFactory {
   }
 
   // Sirf zinda sources — dead ones pipeline me nahi ghusne chahiye.
+  //
+  // ORDER MATTERS: 983 sources me se zyada tar dead hain. Pehle unhi ko
+  // try karo jinke paas numbers hain aur auth chal raha hai. `last_ok_at`
+  // aur `ok_count` DB se aata hai — jo kabhi chala wo pehle.
   _liveSources(now = Date.now()) {
     let all = [];
     try { all = this.db.listFirebaseRunSources() || []; } catch { all = []; }
-    return all.filter((src) => !this._isSourceDead(src, now));
+    return all
+      .filter((src) => !this._isSourceDead(src, now))
+      .sort((a, b) => {
+        // 1. Sanctioned/quarantined sources sabse peeche (DB level)
+        const aQ = Number(a.quarantinedUntil || 0) > now ? 1 : 0;
+        const bQ = Number(b.quarantinedUntil || 0) > now ? 1 : 0;
+        if (aQ !== bQ) return aQ - bQ;
+        // 2. Jo pehle chala (ok_count) wo pehle
+        const aOk = Number(a.okCount || 0);
+        const bOk = Number(b.okCount || 0);
+        if (aOk !== bOk) return bOk - aOk;
+        // 3. Recently successful pehle
+        return Number(b.lastOkAt || 0) - Number(a.lastOkAt || 0);
+      });
   }
 
   // ── STOCK: pool se numbers bharna (kabhi khatam na ho) ───────────────────
+  // ── STOCK: pool se numbers bharna ───────────────────────────────────────
+  //
+  // ⚠️ PROD KILLER: 983 sources the aur ye loop ek-ek ko SERIAL try karta tha,
+  // har ek 20s timeout ke saath. Ek scan = 5+ ghante. Isliye stock hamesha
+  // khali rahta tha aur bot "idle" dikhta tha — koi code bug nahi, sirf
+  // throughput. Ab saare sources PARALLEL scan hote hain (bounded), aur
+  // jitne numbers chahiye utne mil jaate hi loop ruk jata hai.
   async _refillStock({ want = 60 } = {}) {
     if (this.stock.size >= want) return 0;
     const sources = this._liveSources();
@@ -464,37 +488,60 @@ export class RegistrationFactory {
         : 'Koi Firebase source nahi hai';
       return 0;
     }
-    let added = 0;
+
+    const cfg = this.getRuntimeConfig();
+    const parallel = clamp(cfg.factoryPoolScanParallel ?? 32, 1, 128);
+    const scanTimeoutMs = clamp(cfg.factoryPoolScanMs ?? 6_000, 2_000, 40_000);
     const now = Date.now();
-    for (const source of sources) {
-      if (this._aborted() || added >= want) break;
-      let pool = [];
-      try {
-        pool = await this.listPoolNumbers(source, { timeoutMs: 20_000, fetchImpl: this.fetchImpl });
-      } catch (err) {
-        const msg = String(err?.message || err).slice(0, 200);
-        this._lastPoolError = msg.slice(0, 120);
-        // Permanent error (deactivated / permission) → panel hata do.
-        // Warna har scan dobara fail hoga aur owner ko pata bhi nahi chalega.
-        if (isDeadSourceError(msg)) this._markSourceDead(source, msg);
-        continue;
-      }
-      this.stats.poolScans += 1;
-      if (!pool?.length) continue;
-      for (const entry of pool) {
-        if (added >= want) break;
-        const phone = String(entry?.phone || '');
-        if (!phone) continue;
-        if (this.activity.has(phone)) continue; // already pipeline me
-        if (this.db.isPhoneBlocked(phone, now, { ignoreAlreadyRegistered: false })) continue;
-        if (this.panels.isDead(entry.deviceId)) continue;
-        if (this.stock.add({ ...entry, source })) {
-          added += 1;
-          this._setActivity(phone, STAGES.QUEUED, { detail: String(source?.name || '') });
+    const needed = want - this.stock.size;
+
+    let added = 0;
+    let scanned = 0;
+    let failed = 0;
+    let cursor = 0;
+
+    // Bounded parallel scan — jab tak numbers na mil jayein ya sources khatam
+    const workers = Array.from({ length: Math.min(parallel, sources.length) }, async () => {
+      while (!this._aborted() && added < needed) {
+        const idx = cursor++;
+        if (idx >= sources.length) return;
+        const source = sources[idx];
+
+        let pool = [];
+        try {
+          pool = await this.listPoolNumbers(source, { timeoutMs: scanTimeoutMs, fetchImpl: this.fetchImpl });
+        } catch (err) {
+          failed += 1;
+          const msg = String(err?.message || err).slice(0, 200);
+          this._lastPoolError = msg.slice(0, 120);
+          if (isDeadSourceError(msg)) this._markSourceDead(source, msg);
+          continue;
+        }
+
+        scanned += 1;
+        if (!pool?.length) continue;
+
+        for (const entry of pool) {
+          if (added >= needed || this._aborted()) break;
+          const phone = String(entry?.phone || '');
+          if (!phone) continue;
+          if (this.activity.has(phone)) continue;
+          if (this.db.isPhoneBlocked(phone, now, { ignoreAlreadyRegistered: false })) continue;
+          if (this.panels.isDead(entry.deviceId)) continue;
+          if (this.stock.add({ ...entry, source })) {
+            added += 1;
+            this._setActivity(phone, STAGES.QUEUED, { detail: String(source?.name || '') });
+          }
         }
       }
-    }
+    });
+
+    await Promise.all(workers);
+
+    this.stats.poolScans += scanned;
+    this.stats.poolScanFails = (this.stats.poolScanFails || 0) + failed;
     this.stats.stockAdded += added;
+    if (added > 0) this._lastPoolError = '';
     return added;
   }
 

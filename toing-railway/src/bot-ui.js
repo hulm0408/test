@@ -9,6 +9,7 @@ import {
   loginQrSession,
 } from './telegram-slot-client.js';
 import { verifyFirebaseSource } from './firebase-client.js';
+import { sweepSources, formatSweepReport, SWEEP_STATES } from './firebase-sweep.js';
 import { REPORT_FILE, REPORT_KEY, formatPresenceReport, parsePresenceReport } from './firebase-presence-report.js';
 import { readTextDocument } from './telegram-text-document.js';
 import { parseCsvList } from './config.js';
@@ -204,7 +205,7 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
           'act_toggle_fb_mode'
         ),
         Markup.button.callback(`🔥 FB Panel (${fbSnap.health.total} DBs)`, 'act_fb_panel'),
-        Markup.button.callback('⚡ BLITZ (one-shot)', 'blitz_panel'),
+        // ⚡ BLITZ button hata diya — factory hi main engine hai
         Markup.button.callback('🏭 FACTORY (parallel)', 'factory_panel'),
       ],
       [
@@ -684,8 +685,7 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
       `• <code>/firebase</code> — 🔥 Firebase Fresh-Only mode &amp; 400+ DB sources control`,
       `• <code>/factory</code> — 🏭 <b>5-stage parallel registration</b> (existing numbers bhi, koi skip nahi)`,
       `• <code>/factorystop</code> — 🛑 Factory turant rok do`,
-      `• <code>/blitz</code> — ⚡ One-shot BLITZ registration (batch OTP waiting, sabse tez)`,
-      `• <code>/blitzstop</code> — 🛑 Blitz turant rok do`,
+      `• <code>/factory</code> — 🏭 START karo (bas ek button, sab kuch chalega)`,
       `• <code>/cooldowns</code> — Cooldown pool breakdown &amp; clear controls`,
       `• <code>/logs</code> — Har number ka skip/drop/success exact reason dekho`,
       `• <code>/spreadbots</code> — Saare slots ko 3 OTP bots me equally spread karo`,
@@ -990,13 +990,20 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
         const busy = Object.entries(snap.counts).filter(([, n]) => n > 0)
           .map(([k, n]) => `${k}:${n}`).join(' · ') || 'idle';
         if (snap.deadSources > 0) {
+          // ⚠️ SPAM FIX: pehle har 30s par wahi DEAD PANEL message aata tha.
+          // Ab ek panel ka warning ek hi baar jaata hai.
           const d = (snap.deadSourceList || [])[0] || {};
-          await ctx.reply(
-            `☠️ <b>DEAD PANEL</b> — <code>${esc(d.name || d.key || '?')}</code>\n`
-            + `<b>${esc(String(d.error || '').slice(0, 100))}</b>\n`
-            + '🔧 Naya Firebase source add karo — is panel se OTP nahi aayega.',
-            { parse_mode: 'HTML' },
-          );
+          const sig = `${d.key}|${d.hits}`;
+          const announced = factoryState._announcedDead || (factoryState._announcedDead = new Set());
+          if (!announced.has(String(d.key))) {
+            announced.add(String(d.key));
+            await ctx.reply(
+              `☠️ <b>DEAD PANEL</b> — <code>${esc(d.name || d.key || '?')}</code>\n`
+              + `<b>${esc(String(d.error || '').slice(0, 100))}</b>\n`
+              + '🔧 Naya Firebase source add karo — is panel se OTP nahi aayega.',
+              { parse_mode: 'HTML' },
+            );
+          }
           return;
         }
         if (snap.exhausted) {
@@ -1134,7 +1141,11 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
     }
     const cfg = getRuntimeConfig();
     blitzState.running = true;
-    const engine = makeBlitzEngine();
+    await ctx.reply('ℹ️ BLITZ hata diya gaya hai — /factory use karo.').catch(() => {});
+    blitzState.running = false;
+    return;
+
+    const engine = makeBlitzEngine(); // eslint-disable-line no-unreachable
     blitzState.engine = engine;
 
     await ctx.reply([
@@ -1535,7 +1546,79 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
   });
 
   // ── BLITZ commands & actions ─────────────────────────────────────────────
+  // ⚡ BLITZ HATA DIYA — factory hi ek engine hai.
+  // Do engine ek saath chalne se sources/numbers par race hoti thi aur
+  // owner ko do jagah dekhna padta tha. Ab ye purane command sirf factory
+  // tak pahunchate hain.
+  // ── 🔬 SOURCE SWEEP ────────────────────────────────────────────────────
+  // 983 sources me se kaun zinda hai — ek press me pata chalo.
+  // Yehi "naya tarika" hai: guess mat karo, pehle poochho.
+  bot.command(['sweep', 'check', 'health'], async (ctx) => {
+    const sources = db.listFirebaseRunSources();
+    if (!sources.length) {
+      await ctx.reply('❌ Koi Firebase source nahi hai. 🔥 FB Panel se add karo.');
+      return;
+    }
+    const status = await ctx.reply(
+      `🔬 <b>Sweep chaalu…</b>\n${sources.length} sources parallel check ho rahe hain.`,
+      { parse_mode: 'HTML' },
+    ).catch(() => null);
+
+    try {
+      const sweep = await sweepSources(sources, {
+        concurrency: getRuntimeConfig().sweepConcurrency || 24,
+        timeoutMs: 8_000,
+        fetchImpl,
+      });
+
+      // Zinda panels ko DB me mark karo — factory sirf inhe use karegi
+      try {
+        for (const live of sweep.live) {
+          db.db.prepare(
+            'UPDATE firebase_sources SET quarantined_until = 0, fail_streak = 0, '
+            + 'empty_streak = 0, last_error = \'\', last_ok_at = ? WHERE id = ?',
+          ).run(Date.now(), live.id);
+        }
+        for (const dead of sweep.dead) {
+          db.db.prepare(
+            'UPDATE firebase_sources SET quarantined_until = ?, last_error = ?, fail_streak = 3 WHERE id = ?',
+          ).run(Date.now() + 30 * 60_000, String(dead.error).slice(0, 160), dead.id);
+        }
+      } catch { /* persist best-effort */ }
+
+      await ctx.reply(formatSweepReport(sweep), { parse_mode: 'HTML' });
+      if (status) await ctx.deleteMessage().catch(() => {});
+    } catch (err) {
+      await ctx.reply(`❌ Sweep fail: <code>${esc(String(err?.message || err).slice(0, 120))}</code>`, { parse_mode: 'HTML' });
+    }
+  });
+
+  // Dashboard par sweep button
+  bot.action('sweep_now', async (ctx) => {
+    await ctx.answerCbQuery('Sweep chaalu…').catch(() => {});
+    const sources = db.listFirebaseRunSources();
+    if (!sources.length) { await ctx.reply('❌ Koi source nahi.'); return; }
+    try {
+      const sweep = await sweepSources(sources, {
+        concurrency: getRuntimeConfig().sweepConcurrency || 24,
+        timeoutMs: 8_000,
+        fetchImpl,
+      });
+      await ctx.reply(formatSweepReport(sweep), { parse_mode: 'HTML' });
+    } catch (err) {
+      await ctx.reply(`❌ Sweep fail: <code>${esc(String(err?.message || err).slice(0, 100))}</code>`, { parse_mode: 'HTML' });
+    }
+  });
+
   bot.command(['blitz', 'oneshot'], async (ctx) => {
+    await ctx.reply(
+      'ℹ️ BLITZ hata diya gaya hai — ab sirf 🏭 FACTORY chalti hai.\n'
+      + '▶️ /factory se start karo (ek hi engine, zyada throughput).',
+    ).catch(() => {});
+    return;
+  });
+
+  bot.command('__blitz_legacy_disabled', async (ctx) => {
     const { text, extra } = buildBlitzPanel();
     await ctx.reply(text, extra);
   });
