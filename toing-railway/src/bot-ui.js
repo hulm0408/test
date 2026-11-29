@@ -827,6 +827,18 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
       '',
       `⚠️ fails: probe ${st.probeFails} · send ${st.sendFails} · verify ${st.verifyFails} · export ${st.exportFails} · timeout ${st.otpTimeouts}`,
     );
+
+    // 🪫 POOL KHATAM — owner ko saaf dikhe ki "idle" kyun hai aur kab chalega
+    if (snap.exhausted) {
+      const x = snap.exhaustion || {};
+      lines.push(
+        '',
+        '🪫 <b>POOL KHATAM — line khali hai</b>',
+        `<i>${esc(x.reason || 'Naye number nahi mile')}</i>`,
+        `📦 Blocked: <code>${x.blocked || 0}</code> · 🆓 Free: <code>${x.free || 0}</code> · ⏭ Agla free: <code>${esc(x.nextFreeIn || 'kabhi nahi')}</code>`,
+        '💡 Naya number daalo, ya cooldown khatam hone do — factory khud resume karegi.',
+      );
+    }
     if (snap.panels?.some((p) => p.ok > 0)) {
       const live = snap.panels.filter((p) => p.ok > 0).slice(0, 3);
       lines.push('', '📡 ' + live.map((p) => `<code>${esc(p.deviceId || '?')}</code> ${p.ok}✅/${p.fail}❌ ${Math.round(p.p50 / 1000)}s`).join(' · '));
@@ -893,6 +905,7 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
     }
     const cfg = getRuntimeConfig();
     factoryState.running = true;
+    try { db.setSetting('factoryRunning', true); } catch { /* persist best-effort */ }
 
     // ⚠️ PROD BUG: factory ke saath legacy `#[Slot]` lanes bhi chal rahi thi.
     // Dono ek hi numbers pool / Firebase sources par claim race karti thi aur
@@ -937,6 +950,15 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
         const snap = engine.getSnapshot();
         const busy = Object.entries(snap.counts).filter(([, n]) => n > 0)
           .map(([k, n]) => `${k}:${n}`).join(' · ') || 'idle';
+        if (snap.exhausted) {
+          const x = snap.exhaustion || {};
+          await ctx.reply(
+            `🪫 <b>POOL KHATAM</b> — ${esc(x.reason || 'naye number nahi mile')}\n`
+            + `📦 ${x.blocked || 0} blocked · 🆓 ${x.free || 0} free · ⏭ agla: ${esc(x.nextFreeIn || '?')}`,
+            { parse_mode: 'HTML' },
+          );
+          return;
+        }
         await ctx.reply(
           `🏭 <b>${snap.ratePerMinute}/min</b> · ✅ ${snap.stats.exported} sessions · 📥 ${snap.stock} stock\n<code>${busy}</code>`,
           { parse_mode: 'HTML' },
@@ -952,6 +974,7 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
       const snap = engine.getSnapshot();
       factoryState.lastResult = `${snap.stats.exported} sessions · ${snap.stats.freshSignup} new · ${snap.stats.existingLogin} login · ${snap.ratePerMinute}/min`;
       factoryState.running = false;
+      try { db.setSetting('factoryRunning', false); } catch { /* ignore */ }
       return ctx.reply([
         '🏁 <b>FACTORY stopped</b>',
         `✅ Sessions: <code>${snap.stats.exported}</code>`,
@@ -1380,9 +1403,60 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
     await ctx.answerCbQuery('Rok rahe hain…').catch(() => {});
     if (!factoryState.running) { await ctx.reply('ℹ️ Factory chal nahi rahi.'); return; }
     factoryState.running = false;
+    try { db.setSetting('factoryRunning', false); } catch { /* ignore */ }
     try { await factoryState.engine?.stop({ gracefulMs: 8_000 }); } catch { /* ignore */ }
     await ctx.reply('🛑 Factory ruk gayi — jo sessions bane wo safe hain.');
   });
+
+  // Bot restart ke baad factory khud chalu ho.
+  //
+  // ⚠️ PROD PROBLEM: Railway redeploy ke baad legacy `#[Slot]` lanes
+  // `autoResume` se chalu ho jati thi, par factory band rehti thi. Isliye
+  // logs me sirf SKIP/CLAIM_FAIL spam dikhta tha aur 0 sessions bante the.
+  const resumeFactoryIfNeeded = async () => {
+    try {
+      if (!db.getSetting('factoryRunning', false)) return;
+      if (factoryState.running) return;
+      const cfg = getRuntimeConfig();
+      const owner = cfg.primaryOwnerId;
+      if (!owner) return;
+      if (!db.listFirebaseRunSources().length) return;
+      if (typeof bot.telegram?.sendMessage !== 'function') return;
+
+      // Legacy lanes ko roko — factory hi chalegi
+      if (firebaseManager?.running) {
+        try { await firebaseManager.stop({ gracefulMs: 8_000, persistStopped: true }); } catch { /* ignore */ }
+      }
+
+      factoryState.running = true;
+      const engine = makeFactoryEngine();
+      factoryState.engine = engine;
+      const started = await engine.start();
+      if (!started.ok) {
+        factoryState.running = false;
+        factoryState.engine = null;
+        await bot.telegram.sendMessage(owner,
+          `⚠️ Factory auto-resume fail: <code>${esc(started.reason || started.error || '?')}</code>`,
+          { parse_mode: 'HTML' }).catch(() => {});
+        return;
+      }
+      await bot.telegram.sendMessage(owner,
+        '🏭 <b>FACTORY auto-resume</b> — restart ke baad dobara chalu.\n'
+        + `<code>probe:${started.workers.probe} send:${started.workers.send} receive:${started.workers.receive} verify:${started.workers.verify} export:${started.workers.export}</code>`,
+        { parse_mode: 'HTML' }).catch(() => {});
+    } catch { /* auto-resume best-effort */ }
+  };
+  setTimeout(resumeFactoryIfNeeded, 12_000).unref?.();
+
+  // index.js ke graceful shutdown ke liye hook — SIGTERM par in-flight
+  // verify/export adhoore na chhoote.
+  async function shutdownFactory(gracefulMs = 12_000) {
+    try {
+      if (!factoryState.running) return;
+      factoryState.running = false;
+      await factoryState.engine?.stop({ gracefulMs });
+    } catch { /* shutdown best-effort */ }
+  }
 
   bot.action('factory_details', async (ctx) => {
     await ctx.answerCbQuery().catch(() => {});
@@ -2522,4 +2596,7 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
       await ctx.reply(`🔑 Saved <b>${keys.length}</b> Toing Access Key(s) live!`, { parse_mode: 'HTML' });
     }
   });
+
+  // index.js yahan se factory ko gracefully drain karta hai (SIGTERM).
+  return { shutdownFactory, isFactoryRunning: () => factoryState.running === true };
 }
