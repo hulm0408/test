@@ -15,6 +15,13 @@ import { parseCsvList } from './config.js';
 import { ActiveNumbersHarvester } from './harvest-runner.js';
 import { HarvestedOtpRunner } from './harvested-otp-runner.js';
 import { formatHarvestProgress } from './number-harvest.js';
+import { FirebaseBlitz } from './firebase-blitz.js';
+import {
+  listPoolNumbers as fbListPoolNumbers,
+  scanFreshDevices as fbScanFreshDevices,
+  snapshotSeenOtpState as fbSnapshotSeenOtp,
+  waitForOtpCode as fbWaitForOtpCode,
+} from './firebase-client.js';
 
 function esc(s = '') {
   return String(s ?? '')
@@ -37,6 +44,10 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
   // Active Numbers harvest + harvested OTP loop — ek time par ek hi chalega
   // (OTP bot ka ek hi chat hai, parallel harvest aapas me takra jaayega).
   const harvestState = { running: false, harvester: null, otpRunner: null, lastResult: null, progress: null, solo: null };
+
+  // BLITZ = naya one-shot registration engine (batch OTP waiting).
+  // Purane FirebaseManager se alag: isme lane-per-number 60s wait nahi hota.
+  const blitzState = { engine: null, running: false, lastResult: null };
 
   async function switchFirebaseMode(enable) {
     const next = Boolean(enable);
@@ -188,6 +199,7 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
           'act_toggle_fb_mode'
         ),
         Markup.button.callback(`🔥 FB Panel (${fbSnap.health.total} DBs)`, 'act_fb_panel'),
+        Markup.button.callback('⚡ BLITZ (one-shot)', 'blitz_panel'),
       ],
       [
         Markup.button.callback(`👥 Slots (${snap.totalSlots}/${cfg.maxSlots})`, 'slots_page_1'),
@@ -664,6 +676,8 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
       ``,
       `<i>Commands:</i>`,
       `• <code>/firebase</code> — 🔥 Firebase Fresh-Only mode &amp; 400+ DB sources control`,
+      `• <code>/blitz</code> — ⚡ One-shot BLITZ registration (batch OTP waiting, sabse tez)`,
+      `• <code>/blitzstop</code> — 🛑 Blitz turant rok do`,
       `• <code>/cooldowns</code> — Cooldown pool breakdown &amp; clear controls`,
       `• <code>/logs</code> — Har number ka skip/drop/success exact reason dekho`,
       `• <code>/spreadbots</code> — Saare slots ko 3 OTP bots me equally spread karo`,
@@ -741,6 +755,175 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
     const { text, extra } = buildFirebasePanelView();
     await ctx.reply(text, extra);
   });
+
+  // ── BLITZ: one-shot registration engine ──────────────────────────────────
+  function buildBlitzPanel() {
+    const snap = blitzState.engine?.getSnapshot?.() || null;
+    const cfg = getRuntimeConfig();
+    const lines = [
+      '⚡ <b>FIREBASE BLITZ</b> — one-shot registration',
+      '',
+      '<i>Purana model: har number 60s akela wait karta tha.</i>',
+      '<i>Blitz: send_otp ke baad number chhod do, aur saare pending numbers ka',
+      'OTP ek hi poll me dhoondho. Ek panel + 40 numbers = 40 waits nahi.</i>',
+      '',
+      `⚙️ <b>Config:</b> ${cfg.blitzSenders} senders · ${Math.round(cfg.blitzOtpBudgetMs / 1000)}s budget · tick ${cfg.blitzTickMinMs}-${cfg.blitzTickMaxMs}ms`,
+    ];
+    if (snap) {
+      lines.push(
+        '',
+        snap.running ? '🟢 <b>RUNNING</b>' : '⚪️ <b>STOPPED</b>',
+        `🕐 Uptime: <code>${snap.elapsedSec}s</code> · 🎯 <code>${snap.perMinute}/min</code>`,
+        `📥 Stock: <code>${snap.ring}</code> · ⏳ Pending OTP: <code>${snap.pendingTickets}</code>`,
+        `🔍 Checked: <code>${snap.checked}</code> · 🚫 Already-reg skip: <code>${snap.alreadyRegistered}</code>`,
+        `📨 Sent: <code>${snap.sendAttempts}</code> · ✅ Verified: <code>${snap.verified}</code> · 📤 Exported: <code>${snap.exported}</code>`,
+        `⏱ OTP timeout: <code>${snap.otpTimeouts}</code> · ⚠️ Verify fail: <code>${snap.verifyFails}</code>`,
+        `⏲ Tick: <code>${snap.tickMs}ms</code> (panel latency se seekh raha hai)`,
+      );
+      if (snap.tickets?.length) {
+        lines.push('', '⏳ <b>Pending tickets:</b>');
+        for (const t of snap.tickets.slice(0, 6)) {
+          lines.push(`• <code>${esc(t.phone)}</code> — ${t.leftSec}s left, ${t.polls} polls, dev=${esc(t.deviceId || '-')}`);
+        }
+        if (snap.tickets.length > 6) lines.push(`• …+${snap.tickets.length - 6} aur`);
+      }
+      const liveDevs = (snap.devices || []).filter((d) => d.ok > 0);
+      if (liveDevs.length) {
+        lines.push('', '📡 <b>Delivering devices:</b>');
+        for (const d of liveDevs.slice(0, 5)) {
+          lines.push(`• <code>${esc(d.deviceId || '?')}</code> — ${d.ok}✅/${d.fail}❌, p50 ${Math.round(d.p50 / 1000)}s`);
+        }
+      }
+    }
+    if (blitzState.lastResult) lines.push('', `📊 <b>Last run:</b> ${esc(blitzState.lastResult)}`);
+
+    return {
+      text: lines.join('\n'),
+      extra: {
+        parse_mode: 'HTML',
+        ...Markup.inlineKeyboard([
+          [
+            Markup.button.callback(blitzState.running ? '🛑 Stop Blitz' : '⚡ Start Blitz', blitzState.running ? 'blitz_stop' : 'blitz_start'),
+            Markup.button.callback('🔄 Refresh', 'blitz_panel'),
+          ],
+          [
+            Markup.button.callback('📊 Details', 'blitz_details'),
+            Markup.button.callback('🏠 Dashboard', 'act_dash'),
+          ],
+        ]),
+      },
+    };
+  }
+
+  function makeBlitzEngine() {
+    const cfg = getRuntimeConfig();
+    const engine = new FirebaseBlitz({
+      db,
+      toingClient,
+      logger: console,
+      getRuntimeConfig,
+      listPoolNumbers: fbListPoolNumbers,
+      scanFreshDevices: fbScanFreshDevices,
+      snapshotSeenOtpState: fbSnapshotSeenOtp,
+      waitForOtpCode: fbWaitForOtpCode,
+      fetchImpl,
+      shouldAbort: () => !blitzState.running,
+      onSignupSuccess: async ({ phone, fileName }) => {
+        // Owner ko turant batao — har registration ka live ping
+        try {
+          if (typeof bot.telegram?.sendMessage === 'function' && cfg.primaryOwnerId) {
+            await bot.telegram.sendMessage(
+              cfg.primaryOwnerId,
+              `✅ <b>BLITZ registered</b> <code>${esc(phone)}</code>\n📄 <code>${esc(fileName)}</code>`,
+              { parse_mode: 'HTML' },
+            );
+          }
+        } catch { /* notification best-effort */ }
+      },
+    });
+    return engine;
+  }
+
+  async function runBlitz(ctx) {
+    if (blitzState.running) {
+      await ctx.reply('⏳ Blitz pehle se chal raha hai — /blitzstop se rok sakte ho.');
+      return;
+    }
+    const sources = db.listFirebaseRunSources();
+    if (!sources.length) {
+      await ctx.reply('❌ Koi Firebase source nahi hai. Pehle 🔥 FB Panel se sources add karo.');
+      return;
+    }
+    const cfg = getRuntimeConfig();
+    blitzState.running = true;
+    const engine = makeBlitzEngine();
+    blitzState.engine = engine;
+
+    await ctx.reply([
+      '⚡ <b>FIREBASE BLITZ start</b>',
+      '',
+      `🔧 ${cfg.blitzSenders} senders · 1 harvest crew · ${sources.length} source(s)`,
+      `⏱ OTP budget ${Math.round(cfg.blitzOtpBudgetMs / 1000)}s · max ${cfg.blitzMaxPending} pending`,
+      '',
+      '<i>Model: send_otp → number chhod do → saare pending OTP ek poll me.',
+      'Isliye throughput lane-per-number model se kaafi zyada hai.</i>',
+    ].join('\n'), { parse_mode: 'HTML' });
+
+    const started = await engine.start();
+    if (!started.ok) {
+      blitzState.running = false;
+      blitzState.engine = null;
+      await ctx.reply(`❌ Blitz start fail: <code>${esc(started.error || started.reason || 'unknown')}</code>`, { parse_mode: 'HTML' });
+      return;
+    }
+
+    // Live progress: har 20s par owner ko snapshot (chhota, spam nahi)
+    const tick = setInterval(async () => {
+      if (!blitzState.running) return;
+      try {
+        const snap = engine.getSnapshot();
+        if (snap.verified > 0 && snap.verified % 5 === 0) {
+          await ctx.reply(
+            `⚡ <b>Blitz live:</b> ✅ ${snap.verified} registered · ⏳ ${snap.pendingTickets} pending · 📥 ${snap.ring} stock · ${snap.perMinute}/min`,
+            { parse_mode: 'HTML' },
+          );
+        }
+      } catch { /* progress best-effort */ }
+    }, 20_000);
+    if (typeof tick.unref === 'function') tick.unref();
+
+    // Engine khud background me chalta hai; yahan bas watchdog
+    const guard = setInterval(async () => {
+      if (!blitzState.running) {
+        clearInterval(guard);
+        return;
+      }
+      const snap = engine.getSnapshot();
+      if (!snap.running) {
+        clearInterval(guard);
+      }
+    }, 5_000);
+    if (typeof guard.unref === 'function') guard.unref();
+
+    // Stop hone par summary bhejne ke liye background waiter
+    engine._done = engine._crews?.length
+      ? Promise.allSettled(engine._crews).then(() => {
+        const snap = engine.getSnapshot();
+        blitzState.lastResult = `${snap.verified} registered · ${snap.otpTimeouts} timeout · ${snap.alreadyRegistered} skip · ${snap.perMinute}/min`;
+        blitzState.running = false;
+        clearInterval(tick);
+        clearInterval(guard);
+        return ctx.reply([
+          '🏁 <b>BLITZ khatam</b>',
+          `✅ Registered: <code>${snap.verified}</code>`,
+          `📤 Exported: <code>${snap.exported}</code>`,
+          `⏱ OTP timeout: <code>${snap.otpTimeouts}</code>`,
+          `🚫 Already-registered skip: <code>${snap.alreadyRegistered}</code>`,
+          `🎯 Rate: <code>${snap.perMinute}/min</code> · 🕐 Uptime <code>${snap.elapsedSec}s</code>`,
+        ].join('\n'), { parse_mode: 'HTML' }).catch(() => {});
+      })
+      : Promise.resolve();
+  }
 
   // ── Active Numbers harvest (OTP bot panel se 3000+ numbers) ────────────────
   function harvestOwnerSlot() {
@@ -944,6 +1127,75 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
       harvestState.otpRunner = null;
     }
   }
+
+  // ── BLITZ commands & actions ─────────────────────────────────────────────
+  bot.command(['blitz', 'oneshot'], async (ctx) => {
+    const { text, extra } = buildBlitzPanel();
+    await ctx.reply(text, extra);
+  });
+
+  bot.command('blitzstop', async (ctx) => {
+    if (!blitzState.running || !blitzState.engine) {
+      await ctx.reply('ℹ️ Blitz chal nahi raha.');
+      return;
+    }
+    blitzState.running = false; // engine isse abort dekhta hai
+    await ctx.reply('🛑 Blitz stop kiya ja raha hai — pending OTP tickets release ho rahe hain…');
+    try { await blitzState.engine.stop({ gracefulMs: 8_000 }); } catch { /* ignore */ }
+  });
+
+  bot.action('blitz_panel', async (ctx) => {
+    await ctx.answerCbQuery().catch(() => {});
+    const { text, extra } = buildBlitzPanel();
+    await ctx.editMessageText(text, extra).catch(() => ctx.reply(text, extra));
+  });
+
+  bot.action('blitz_start', async (ctx) => {
+    await ctx.answerCbQuery().catch(() => {});
+    await ctx.reply('⚡ Blitz start ho raha hai…');
+    await runBlitz(ctx);
+  });
+
+  bot.action('blitz_stop', async (ctx) => {
+    await ctx.answerCbQuery('Rok rahe hain…').catch(() => {});
+    if (!blitzState.running) {
+      await ctx.reply('ℹ️ Blitz chal nahi raha.');
+      return;
+    }
+    blitzState.running = false;
+    try { await blitzState.engine?.stop({ gracefulMs: 8_000 }); } catch { /* ignore */ }
+    await ctx.reply('🛑 Blitz ruk gaya.');
+  });
+
+  bot.action('blitz_details', async (ctx) => {
+    await ctx.answerCbQuery().catch(() => {});
+    const snap = blitzState.engine?.getSnapshot?.();
+    if (!snap) {
+      await ctx.reply('ℹ️ Blitz abhi chala nahi — ⚡ Start Blitz dabao.');
+      return;
+    }
+    const lines = [
+      '📊 <b>BLITZ DETAILS</b>',
+      '',
+      `🎯 Rate: <code>${snap.perMinute}/min</code> · 🕐 <code>${snap.elapsedSec}s</code>`,
+      `📥 Stock ${snap.ring} · ⏳ Pending ${snap.pendingTickets} · ⏲ Tick ${snap.tickMs}ms`,
+      '',
+      `🔍 Checked ${snap.checked} · 🚫 Skip ${snap.alreadyRegistered}`,
+      `📨 Send ${snap.sendAttempts} (${snap.sendFails} fail)`,
+      `🎫 Tickets ${snap.ticketsOpened} · 📬 OTP ${snap.otpReceived} · ⏱ ${snap.otpTimeouts}`,
+      `✅ Verified ${snap.verified} · ⚠️ ${snap.verifyFails} · 📤 Exported ${snap.exported}`,
+    ];
+    if (snap.recent?.length) {
+      lines.push('', '🧾 <b>Recent:</b>');
+      for (const e of snap.recent.slice(-8)) {
+        lines.push(`• ${esc(String(e.msg || '').slice(0, 90))}`);
+      }
+    }
+    await ctx.reply(lines.join('\n'), {
+      parse_mode: 'HTML',
+      ...Markup.inlineKeyboard([[Markup.button.callback('🔙 Back', 'blitz_panel')]]),
+    });
+  });
 
   bot.command(['harvest', 'pool', 'active'], async (ctx) => {
     const { text, extra } = buildHarvestPanel();
