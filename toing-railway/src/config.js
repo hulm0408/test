@@ -103,6 +103,18 @@ export function loadConfig(env = process.env) {
     blitzTickMinMs: envInt(env, 'BLITZ_TICK_MIN_MS', 400, 100, 10_000),
     blitzTickMaxMs: envInt(env, 'BLITZ_TICK_MAX_MS', 3_000, 400, 30_000),
     blitzAcceptAnyMs: envInt(env, 'BLITZ_ACCEPT_ANY_MS', 18_000, 0, 60_000),
+    // ── FACTORY engine (5-stage parallel pipeline) ────────────────────────
+    factoryProbeWorkers: envInt(env, 'FACTORY_PROBE_WORKERS', 6, 1, 60),
+    factorySendWorkers: envInt(env, 'FACTORY_SEND_WORKERS', 6, 1, 60),
+    factoryReceiveWorkers: envInt(env, 'FACTORY_RECEIVE_WORKERS', 2, 1, 20),
+    factoryVerifyWorkers: envInt(env, 'FACTORY_VERIFY_WORKERS', 4, 1, 60),
+    factoryExportWorkers: envInt(env, 'FACTORY_EXPORT_WORKERS', 4, 1, 60),
+    factoryStockTarget: envInt(env, 'FACTORY_STOCK_TARGET', 80, 5, 5000),
+    factoryMaxPending: envInt(env, 'FACTORY_MAX_PENDING', 60, 1, 2000),
+    factoryOtpBudgetMs: envInt(env, 'FACTORY_OTP_BUDGET_MS', 45_000, 3_000, 180_000),
+    factoryTickMinMs: envInt(env, 'FACTORY_TICK_MIN_MS', 400, 100, 10_000),
+    factoryTickMaxMs: envInt(env, 'FACTORY_TICK_MAX_MS', 3_000, 400, 30_000),
+    factoryAcceptAnyMs: envInt(env, 'FACTORY_ACCEPT_ANY_MS', 18_000, 0, 60_000),
     // Short "prove it" wait used for sources/devices that have never delivered
     // an OTP. Full timeout is reserved for panels that already proved delivery.
     firebaseOtpProbeMs: envInt(env, 'FIREBASE_OTP_PROBE_MS', 25_000, 8_000, 120_000),

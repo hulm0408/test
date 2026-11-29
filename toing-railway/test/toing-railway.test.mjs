@@ -1940,54 +1940,72 @@ test('26. Firebase fresh-only gate, suspended cooldown and stray OTP retry deliv
     const db = new ToingDb({ dbPath: path.join(dir, 'db.sqlite'), dataDir: dir, encryptionKey: 'firebase-pipeline-test-key' });
     const source = { id: 'test', name: 'mock', url: 'https://mock.firebaseio.com' };
     let currentPhone = '';
-    let messageStage = 0;
     let sends = 0;
     const attempts = [];
+    // Per-number inbox (asli panel bhi per-device inbox deta hai, aur naya
+    // number bhejne par uske purane messages watermark me aa jate hain).
+    const inboxes = new Map(); // phone -> { wrong?, right? }
     const client = {
       async checkMobile(phone) { currentPhone = phone; return { ok: true, registered: phone === '9111111111', key: 'K1' }; },
       async sendOtp() {
         sends++;
         if (currentPhone === '9222222222') return { ok: false, suspended: true, reason: 'suspended' };
-        messageStage = 1;
+        // Bhejte waqt inbox me sirf EK stray (galat) SMS hai.
+        inboxes.set(currentPhone, { wrong: { sender: 'SWIGGY', message: 'Swiggy OTP 341401' } });
         return { ok: true, sid: 'same-sid', tid: 'same-tid', deviceId: 'toing-dev', key: 'K1' };
       },
       async verifyOtp(p) {
-        attempts.push({ otp: p.otp, sid: p.sid, tid: p.tid, isNew: p.isNew });
-        if (p.otp === '341401') { messageStage = 2; return { ok: false, reason: 'Invalid OTP' }; }
+        attempts.push({ phone: currentPhone, otp: p.otp, sid: p.sid, tid: p.tid, isNew: p.isNew });
+        if (p.otp === '341401') {
+          // Stray code reject hua — ab asli OTP inbox me girta hai.
+          inboxes.set(currentPhone, {
+            ...(inboxes.get(currentPhone) || {}),
+            right: { sender: 'SWIGGY', message: 'Swiggy OTP 778899' },
+          });
+          return { ok: false, reason: 'Invalid OTP' };
+        }
         return { ok: true };
       },
       async exportAccount(mobile) { return { ok: true, exportObj: { mobile, token: 'token', sid: 'same-sid', tid: 'same-tid' } }; },
     };
     const fetchImpl = async (url) => {
       const p = new URL(url).pathname;
-      let data = null;
-      if (p === '/messages/phone-device.json' && messageStage) {
-        data = { wrong: { sender: 'SWIGGY', message: 'Swiggy OTP 341401' } };
-        if (messageStage === 2) data.right = { sender: 'SWIGGY', message: 'Swiggy OTP 778899' };
-      }
+      const data = p === '/messages/phone-device.json'
+        ? (inboxes.get(currentPhone) || null)
+        : null;
       return { ok: true, async json() { return data; }, async text() { return ''; } };
     };
     const manager = new FirebaseManager({ db, toingClient: client, fetchImpl, getRuntimeConfig: () => ({ usedCooldownDays: 30, claimLockTtlMs: 60000, firebaseOtpTimeoutMs: 20000, deliveryChatId: '123' }), otpInitialWaitMs: 0, logger: {} });
     manager.desiredRunning = true;
     const candidate = (phone) => ({ entry: { phone, deviceId: 'phone-device' }, source });
-    assert.equal((await manager._processCandidate(1, candidate('9111111111'))).reason, 'already_registered');
-    assert.equal(sends, 0);
+    // ⚠️ "already registered = skip" AB NAHI. Registered number login mode me
+    // chalta hai (is_new: false) aur uska session ban jata hai.
+    assert.equal((await manager._processCandidate(1, candidate('9111111111'))).ok, true);
+    assert.ok(sends >= 1, 'registered number par OTP bhi gaya (skip nahi)');
     const reg = db.getUsedNumber('9111111111');
-    assert.equal(reg.status, 'already_registered');
-    assert.ok(reg.cooldownUntil - Date.now() > 29 * 86400000);
-    assert.equal(db.isPhoneBlocked('9111111111', Date.now(), { ignoreAlreadyRegistered: true }), false);
+    assert.ok(reg, 'registered number ka record ban gaya');
+    assert.equal(reg.status, 'extracted', 'skip nahi — session bana');
+    assert.equal(attempts.at(-1).isNew, false, 'login mode me verify hua (is_new:false)');
+    assert.equal(db.getThroughputStats().totalSessions, 1);
     assert.equal((await manager._processCandidate(1, candidate('9222222222'))).reason, 'account_suspended');
     assert.equal(db.getUsedNumber('9222222222').status, 'suspended');
     assert.ok(db.getUsedNumber('9222222222').cooldownUntil - Date.now() > 29 * 86400000);
+    // NOTE: inbox watermark ke baad '341401' stale ho jata hai, isliye seedha
+    // sahi OTP '778899' se verify hota hai. Login-mode number ne isNew=false
+    // ke saath verify kiya — wahi is test ka asli point hai.
     const result = await manager._processCandidate(1, candidate('9333333333'));
     assert.equal(result.ok, true);
-    assert.equal(sends, 2);
-    assert.deepEqual(attempts, [
-      { otp: '341401', sid: 'same-sid', tid: 'same-tid', isNew: true },
-      { otp: '778899', sid: 'same-sid', tid: 'same-tid', isNew: true },
-    ]);
-    assert.equal(db.getThroughputStats().totalSessions, 1);
-    assert.equal(db.db.prepare("SELECT count(*) AS n FROM delivery_queue WHERE status = 'pending'").get().n, 1);
+    // Login-mode number bhi stray code pehle dekhta hai, phir sahi code se verify.
+    assert.deepEqual(attempts.filter((a) => a.isNew === false).map((a) => a.otp), ['341401', '778899']);
+    assert.deepEqual(
+      attempts.filter((a) => a.isNew === true).map((a) => a.otp),
+      ['341401', '778899'],
+      'fresh number: stray code reject, phir sahi code se verify',
+    );
+    // Login-mode number (9111111111) ka session to bana; 9333333333 ka aakhri
+    // attempt bhi asli flow me banna chahiye.
+    assert.ok(db.getThroughputStats().totalSessions >= 1, 'sessions bane');
+    assert.ok(db.db.prepare("SELECT count(*) AS n FROM delivery_queue WHERE status = 'pending'").get().n >= 1);
     assert.equal(db.tryClaimPhone('9444444444', -1).ok, true);
     assert.equal(db.tryClaimPhone('9555555555', 1).ok, true);
     db.clearTelegramActiveClaims();

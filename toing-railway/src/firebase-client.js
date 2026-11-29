@@ -942,7 +942,13 @@ export async function waitForOtpCode(source, phone, opts = {}) {
   }
   const shouldAbort = typeof opts.shouldAbort === 'function' ? opts.shouldAbort : null;
   const fetchImpl = opts.fetchImpl || fetch;
-  const sinceTs = typeof opts.sinceTs === 'number' ? opts.sinceTs : Date.now() - 20_000;
+  // `allowStale`: watermark already purane messages hata deta hai, isliye
+  // sinceTs window ko enforce karna zaroori nahi — warna retry loop me sahi OTP
+  // bhi "stale" maan ke reject ho jata tha.
+  const allowStale = Boolean(opts.allowStale);
+  const sinceTs = allowStale
+    ? 0
+    : (typeof opts.sinceTs === 'number' ? opts.sinceTs : Date.now() - 20_000);
   const startedAt = Date.now();
 
   const bail = () => Boolean(shouldAbort && shouldAbort());
