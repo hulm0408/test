@@ -583,6 +583,17 @@ export class FirebaseManager {
       this._setLaneStage(laneNo, 'checking', lockedPhone, sourceName);
       this.db.updateClaimStage(lockedPhone, laneSlotId, 'checking');
 
+      // ☠️ Dead Firebase panel par OTP bhejna = number jalana. Pehle check.
+      if (this._isSourceDead?.(source)) {
+        this._logEvent(laneNo, {
+          phone: lockedPhone, sourceName,
+          outcome: 'skip', reason: 'dead_source',
+          detail: `Panel deactivated/fail hai (${String(this._deadReason?.(source) || '').slice(0, 80)}) — OTP nahi bheja`,
+          durationMs: Date.now() - cycleStart,
+        });
+        return { ok: false, reason: 'dead_source' };
+      }
+
       const checkRes = await this.toingClient.checkMobile(lockedPhone, {
         shouldAbort: () => this._isAborted(),
       });

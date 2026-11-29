@@ -202,6 +202,26 @@ export class NumberStock {
     return true;
   }
 
+  // Dead panel ke numbers stock se hata do. Ye numbers kabhi OTP nahi de
+  // sakte, isliye inhe rakhna sirf probe/send slots barbaad karta hai.
+  dropDead(predicate) {
+    if (typeof predicate !== 'function' || !this.items.length) return 0;
+    const before = this.items.length;
+    this.items = this.items.filter((entry) => {
+      let dead = false;
+      try { dead = Boolean(predicate(entry)); } catch { dead = false; }
+      if (dead) {
+        const deviceId = String(entry?.deviceId || '');
+        const n = (this.perDevice.get(deviceId) || 1) - 1;
+        if (n <= 0) this.perDevice.delete(deviceId); else this.perDevice.set(deviceId, n);
+        this.seen.delete(String(entry?.phone || ''));
+        this._setActivity?.(entry?.phone, 'fail', { detail: 'dead panel' });
+      }
+      return !dead;
+    });
+    return before - this.items.length;
+  }
+
   take() {
     if (!this.items.length) return null;
     // Sabse kam-use device pehle → ek dead panel poora stock na le
@@ -231,6 +251,25 @@ export class NumberStock {
 }
 
 // ── Factory ───────────────────────────────────────────────────────────────
+// ── DEAD FIREBASE SOURCE DETECTION ───────────────────────────────────────
+// Prod me `Firebase 423 … has been deactivated` aa raha tha, aur factory us
+// mare hue database se OTP dhoondhti rahi thi: 155 numbers send, 99 timeout,
+// 0 session. Ye errors PERMANENT hain — retry se sirf numbers jalte hain.
+// 423 = deactivated, 401/403 = permission/expired auth, 402 = quota khatam.
+const DEAD_SOURCE_RE = /\b(423|deactivated|has been deactivated|permission[_ ]denied|402|401|403)\b|firebase\s+(423|401|402|403)\b/i;
+
+export function isDeadSourceError(message) {
+  const text = String(message || '');
+  if (!text) return false;
+  if (DEAD_SOURCE_RE.test(text)) return true;
+  return /deactivated/i.test(text);
+}
+
+// Dead source kitni der ke liye pipeline se bahar rahe. Ye errors manually
+// fix hote hain (naya DB URL / naya auth), isliye auto-retry ka koi fayda
+// nahi — sirf owner ka action.
+const DEAD_SOURCE_QUARANTINE_MS = 30 * 60_000;
+
 export class RegistrationFactory {
   constructor({
     db,
@@ -270,6 +309,8 @@ export class RegistrationFactory {
     };
 
     this.activity = new Map(); // phone -> { stage, since, mode, detail }
+    // Dead sources: sourceKey -> { until, error, at, hits }
+    this.deadSources = new Map();
     this.running = false;
     this.stopRequested = false;
     this.startedAt = 0;
@@ -340,12 +381,87 @@ export class RegistrationFactory {
     return out;
   }
 
+  // ── DEAD SOURCE REGISTRY ─────────────────────────────────────────────────
+  _sourceKey(source) {
+    return String(source?.id ?? source?.url ?? 'default');
+  }
+
+  _markSourceDead(source, error) {
+    const key = this._sourceKey(source);
+    const prev = this.deadSources.get(key);
+    const hits = (prev?.hits || 0) + 1;
+    const msg = String(error || 'unknown').slice(0, 200);
+    this.deadSources.set(key, {
+      until: Date.now() + DEAD_SOURCE_QUARANTINE_MS,
+      error: msg,
+      at: Date.now(),
+      hits,
+      name: String(source?.name || key),
+      url: String(source?.url || ''),
+    });
+    // DB me bhi record karo taaki yeast aur legacy lanes bhi hatt jayein
+    try {
+      this.db.recordFirebaseSourceOutcome?.(key, {
+        ok: false, error: msg, ms: 0, empty: false,
+      });
+    } catch { /* db best-effort */ }
+    try {
+      this.db.db.prepare(
+        'UPDATE firebase_sources SET quarantined_until = ?, last_error = ?, fail_streak = fail_streak + 1 WHERE id = ?',
+      ).run(Date.now() + DEAD_SOURCE_QUARANTINE_MS, msg, key);
+    } catch { /* best-effort */ }
+
+    this._lastPoolError = msg;
+    this._log('error', `☠️ DEAD PANEL — ${source?.name || key} hata diya: ${msg.slice(0, 110)}`);
+    return this.deadSources.get(key);
+  }
+
+  // Dead panel ke saare pending tickets ek saath saaf karo — unka OTP kabhi
+  // nahi aayega, isliye budget khatam hone ka intezaar karna sirf time waste.
+  _failTicketsOfDeadSource(source, error) {
+    const key = this._sourceKey(source);
+    const doomed = this.queues.receive.items.filter(
+      (t) => this._sourceKey(t.source) === key,
+    );
+    if (!doomed.length) return 0;
+    const doomedSet = new Set(doomed);
+    this.queues.receive.items = this.queues.receive.items.filter((t) => !doomedSet.has(t));
+    for (const ticket of doomed) {
+      this.stats.otpTimeouts += 1;
+      this.stats.deadSourceFails = (this.stats.deadSourceFails || 0) + 1;
+      try { this.db.releaseClaim(ticket.phone, -1); } catch { /* ignore */ }
+      this._setActivity(ticket.phone, STAGES.FAIL, { detail: 'dead panel' });
+      this._drop(ticket.phone);
+    }
+    this._log('warn', `☠️ ${doomed.length} tickets dead panel ${source?.name || key} se hata diye (OTP aa hi nahi sakta)`);
+    return doomed.length;
+  }
+
+  _isSourceDead(source, now = Date.now()) {
+    const rec = this.deadSources.get(this._sourceKey(source));
+    if (!rec) return false;
+    if (now < rec.until) return true;
+    this.deadSources.delete(this._sourceKey(source)); // quarantine khatam
+    this._log('info', `♻️ Panel ${rec.name} ka quarantine khatam — dobara try karenge`);
+    return false;
+  }
+
+  // Sirf zinda sources — dead ones pipeline me nahi ghusne chahiye.
+  _liveSources(now = Date.now()) {
+    let all = [];
+    try { all = this.db.listFirebaseRunSources() || []; } catch { all = []; }
+    return all.filter((src) => !this._isSourceDead(src, now));
+  }
+
   // ── STOCK: pool se numbers bharna (kabhi khatam na ho) ───────────────────
   async _refillStock({ want = 60 } = {}) {
     if (this.stock.size >= want) return 0;
-    const sources = this.db.listFirebaseRunSources();
+    const sources = this._liveSources();
     if (!sources.length) {
-      this._lastPoolError = 'Koi Firebase source nahi hai';
+      const deadCount = this.deadSources.size;
+      this._lastPoolError = deadCount
+        ? `Saare ${deadCount} Firebase panel dead hain (deactivated / permission denied)`
+        : 'Koi Firebase source nahi hai';
       return 0;
     }
     let added = 0;
@@ -356,7 +472,11 @@ export class RegistrationFactory {
       try {
         pool = await this.listPoolNumbers(source, { timeoutMs: 20_000, fetchImpl: this.fetchImpl });
       } catch (err) {
-        this._lastPoolError = String(err?.message || err).slice(0, 120);
+        const msg = String(err?.message || err).slice(0, 200);
+        this._lastPoolError = msg.slice(0, 120);
+        // Permanent error (deactivated / permission) → panel hata do.
+        // Warna har scan dobara fail hoga aur owner ko pata bhi nahi chalega.
+        if (isDeadSourceError(msg)) this._markSourceDead(source, msg);
         continue;
       }
       this.stats.poolScans += 1;
@@ -417,8 +537,9 @@ export class RegistrationFactory {
           }
         }
         this._exhaustionDiag = this._diagnoseExhaustion();
-        // Pool khatam hone par 8s ka slow poll — bekaar Firebase load nahi
-        await sleep(8_000);
+        // Khali pool par slow poll — bekaar Firebase load nahi.
+        // Pehle 3 scan jaldi (exhaustion turant pakde), uske baad 8s.
+        await sleep(this.exhausted ? 8_000 : 1_000);
         continue;
       }
 
@@ -455,7 +576,23 @@ export class RegistrationFactory {
       }
     } catch { /* DB best-effort */ }
 
-    try { out.sources = this.db.listFirebaseRunSources().length; } catch { out.sources = 0; }
+    try { out.sources = this._liveSources().length; } catch { out.sources = 0; }
+
+    // 🪫 Sabse pehle aur sabse important: dead panels.
+    // "0 sessions" ka asli karan aksar yahi hota hai, cooldown nahi.
+    if (this.deadSources.size > 0) {
+      const first = [...this.deadSources.values()][0];
+      const dead = this.deadSources.size;
+      out.dead = dead;
+      out.deadError = first?.error || '';
+      out.deadName = first?.name || '';
+      const ageMin = first?.at ? Math.max(1, Math.round((now - first.at) / 60_000)) : 0;
+      out.reason = dead === this.deadSources.size && !out.sources
+        ? `☠️ Saara ${dead} Firebase panel DEAD hai — "${String(first?.error || '').slice(0, 70)}"`
+        : `☠️ ${dead} panel dead hai (${first?.name || ''}), ${out.sources} zinda`;
+      if (ageMin) out.reason += ` · ${ageMin}m pehle detect hua`;
+      return out;
+    }
 
     if (out.blocked > 0) {
       out.reason = `${out.blocked} numbers cooldown par hain, koi naya nahi mila`;
@@ -478,6 +615,11 @@ export class RegistrationFactory {
       const maxPendingP = clamp(cfgP.factoryMaxPending ?? 60, 1, 2_000);
       const inFlight = this.queues.send.size + this.queues.receive.size + this.queues.verify.size;
       if (inFlight >= maxPendingP) { await sleep(250); continue; }
+
+      // Stock se dead panel ke numbers pehle nikaal do
+      if (this.stock.size && this.deadSources.size) {
+        this.stock.dropDead((entry) => entry?.source && this._isSourceDead(entry.source));
+      }
 
       const candidate = this.stock.take();
       if (!candidate) {
@@ -538,6 +680,28 @@ export class RegistrationFactory {
     while (!this._aborted()) {
       const maxPending = clamp(cfg.factoryMaxPending ?? 60, 1, 2_000);
       if (this.queues.receive.size >= maxPending) { await sleep(200); continue; }
+
+      // ⚠️ PROD: dead panel ke numbers send karna = OTP kabhi nahi aayega =
+      // number jal jaye 10 min ke cooldown me. Isliye send se PEHLE check.
+      if (this.queues.send.items.length) {
+        const doomedSource = this.queues.send.items.find(
+          (it) => it.source && this._isSourceDead(it.source),
+        );
+        if (doomedSource) {
+          const before = this.queues.send.items.length;
+          this.queues.send.items = this.queues.send.items.filter(
+            (it) => !(it.source && this._isSourceDead(it.source)),
+          );
+          const dropped = before - this.queues.send.items.length;
+          for (const it of this.queues.send.items.length ? [] : []) { /* noop */ }
+          if (dropped > 0) {
+            this.stats.deadSourceFails = (this.stats.deadSourceFails || 0) + dropped;
+            this._log('warn', `☠️ ${dropped} numbers send nahi kiye — panel dead hai (number bach gaya)`);
+            await sleep(500);
+            continue;
+          }
+        }
+      }
 
       const item = this.queues.send.shift();
       if (!item) { await sleep(150); continue; }
@@ -792,7 +956,14 @@ export class RegistrationFactory {
           });
           this._log('info', `📬 OTP ${ticket.phone} (${(latency / 1000).toFixed(1)}s, ${ticket.mode}) → verify`);
         } catch (err) {
-          this._log('error', `poll ${ticket.phone}: ${String(err?.message || err).slice(0, 80)}`);
+          const msg = String(err?.message || err).slice(0, 200);
+          if (isDeadSourceError(msg)) {
+            // Panel mar chuka hai — ab iske saare tickets fail karna bekaar.
+            this._markSourceDead(source, msg);
+            this._failTicketsOfDeadSource(source, msg);
+            return;
+          }
+          this._log('error', `poll ${ticket.phone}: ${msg.slice(0, 80)}`);
         }
       }));
     }
@@ -1050,6 +1221,17 @@ export class RegistrationFactory {
       lastPoolError: this._lastPoolError,
       exhausted: Boolean(this.exhausted),
       exhaustion: this._exhaustionDiag || null,
+      // Dead panels — panel par saaf dikhte hain, owner ko pata chale
+      // ki "0 sessions" ki wajah script nahi, mara hua database hai.
+      deadSources: this.deadSources.size,
+      deadSourceList: [...this.deadSources.entries()].map(([key, d]) => ({
+        key,
+        name: d.name,
+        url: d.url,
+        error: d.error.slice(0, 160),
+        hits: d.hits,
+        untilIn: Math.max(0, Math.round((d.until - Date.now()) / 1000)),
+      })),
       recent: this.events.slice(-10),
     };
   }

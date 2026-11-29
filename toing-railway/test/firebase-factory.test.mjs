@@ -518,3 +518,112 @@ test('factory: pool khatam ho to exhausted flag + diagnosis aata hai', async () 
     db.close();
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// ── CRITICAL: DEAD Firebase source par numbers burn nahi hone chahiye ─────
+// Prod me `Firebase 423 … has been deactivated` aa raha tha. Factory ne 155
+// numbers send kar diye, 99 timeout ho gaye, aur 0 session bana — kyunki wo
+// mara hua database se OTP dhoondh rahi thi. Aisa panel pipeline se HATNA
+// chahiye, warna har number sirf jal jata hai.
+test('factory: deactivated Firebase source detect ho ke hatt jaye, numbers burn na ho', async () => {
+  const dir = tmp();
+  try {
+    const db = new ToingDb({ dbPath: path.join(dir, 'db.sqlite'), dataDir: dir, encryptionKey: 'fac-11' });
+    const phones = Array.from({ length: 10 }, (_, i) => `97700000${String(i).padStart(2, '0')}`);
+    const world = makeWorld({ phones, otpDelayMs: 60_000 });
+
+    // Panel 423 de raha hai — deactivated database (prod ka exact response)
+    const deadError = 'Firebase 423 (GET clients) {"error":"The Firebase database \'ram-admin-setupp-default-rtdb\' has been deactivated."}';
+    let poolAttempts = 0;
+    let otpPolls = 0;
+
+    const f = new RegistrationFactory({
+      db,
+      toingClient: world.toingClient,
+      logger: { info() {}, warn() {} },
+      getRuntimeConfig: () => ({
+        factoryProbeWorkers: 2, factorySendWorkers: 2, factoryReceiveWorkers: 1,
+        factoryVerifyWorkers: 1, factoryExportWorkers: 1,
+        factoryOtpBudgetMs: 3_000, factoryTickMinMs: 30, factoryTickMaxMs: 60,
+        factoryStockTarget: 20, factoryMaxPending: 20, factoryAcceptAnyMs: 200_000,
+      }),
+      // Pool scan dead panel par fail
+      listPoolNumbers: async () => { poolAttempts += 1; throw new Error(deadError); },
+      snapshotSeenOtpState: async () => ({ ids: new Set(), codes: new Set() }),
+      // OTP poll bhi dead panel par fail
+      waitForOtpCode: async () => { otpPolls += 1; throw new Error(deadError); },
+      shouldAbort: () => false,
+    });
+    f.db.listFirebaseRunSources = () => [world.source];
+
+    try {
+      await f.start();
+      await new Promise((r) => setTimeout(r, 6_000));
+    } finally {
+      await f.stop({ gracefulMs: 1_000 });
+    }
+
+    const snap = f.getSnapshot();
+
+    // 1. Dead source panel list me flagged ho
+    assert.ok(snap.deadSources >= 1, `dead source detect nahi hua (deadSources=${snap.deadSources})`);
+
+    // 2. Source quarantine ho jaye — repeated scan band
+    const src = db.getFirebaseSource?.(world.source.id) || null;
+    if (src) {
+      assert.ok(
+        Number(src.quarantinedUntil || 0) > Date.now() || Number(src.failStreak || 0) >= 2,
+        'source health record nahi hua — har baar dobara try karega',
+      );
+    }
+
+    // 3. Sabse zaroori: numbers pipeline me NAHI jaane chahiye
+    assert.equal(snap.stats.sent, 0, `dead panel par ${snap.stats.sent} numbers burn hue`);
+    assert.equal(snap.stats.otpTimeouts, 0, `dead panel par ${snap.stats.otpTimeouts} timeouts`);
+
+    // 4. Pool exhaustion ka reason dead source bataye
+    assert.equal(snap.exhausted, true, 'exhausted flag nahi aaya');
+    assert.match(
+      String(snap.exhaustion?.reason || ''),
+      /deactiv|dead|423/i,
+      `reason dead panel nahi batata: "${snap.exhaustion?.reason}"`,
+    );
+
+    db.close();
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('factory: NumberStock dead panel ke numbers nikaal deta hai', () => {
+  const stock = new NumberStock();
+  stock.add({ phone: '9780000001', deviceId: 'deadPanel', source: { id: 'dead' } });
+  stock.add({ phone: '9780000002', deviceId: 'deadPanel', source: { id: 'dead' } });
+  stock.add({ phone: '9780000003', deviceId: 'livePanel', source: { id: 'live' } });
+  stock.add({ phone: '9780000004', deviceId: 'livePanel', source: { id: 'live' } });
+  assert.equal(stock.size, 4);
+
+  const removed = stock.dropDead((e) => e?.source?.id === 'dead');
+  assert.equal(removed, 2, '2 dead numbers hatne chahiye');
+  assert.equal(stock.size, 2, 'sirf live numbers bache');
+
+  // Baaki numbers ab bhi take() se nikalte hain
+  const a = stock.take();
+  const b = stock.take();
+  assert.deepEqual([a.phone, b.phone].sort(), ['9780000003', '9780000004']);
+
+  // Wahi number dobara add ho sakta hai (seen se saaf ho gaya)
+  assert.equal(stock.add({ phone: '9780000001', deviceId: 'livePanel' }), true);
+});
+
+test('factory: isDeadSourceError permanent errors ko pakadta hai, transient ko nahi', async () => {
+  const { isDeadSourceError } = await import('../src/firebase-factory.js');
+  // Prod ka exact response
+  assert.equal(isDeadSourceError(
+    `Firebase 423 (GET clients) {"error":"The Firebase database 'ram-admin-setupp-default-rtdb' has been deactivated."}`,
+  ), true, '423 deactivated detect hona chahiye');
+  assert.equal(isDeadSourceError('Firebase 401 (GET clients) unauthorized'), true);
+  assert.equal(isDeadSourceError('Firebase 403 permission_denied'), true);
+  // Ye permanent nahi hain — retry karna chahiye
+  assert.equal(isDeadSourceError('Firebase 500 (GET clients) internal'), false);
+  assert.equal(isDeadSourceError('fetch failed ETIMEDOUT'), false);
+  assert.equal(isDeadSourceError('Firebase 429 rate limited'), false);
+  assert.equal(isDeadSourceError(''), false);
+});
