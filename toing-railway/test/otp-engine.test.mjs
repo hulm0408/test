@@ -11,6 +11,7 @@ import path from 'node:path';
 
 import { ToingDb } from '../src/db.js';
 import { OtpEngine, E_STAGE } from '../src/otp-engine.js';
+import { OtpHub } from '../src/otp-hub.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'otp-engine-'));
 
@@ -351,3 +352,63 @@ async function waitFor(fn, { label = 'condition', timeoutMs = 10_000, ms = 30 } 
   }
   throw new Error(`timeout waiting for ${label}`);
 }
+
+// ── Production regression tests (logs 2026-11-29) ──────────────────────────
+// 800+ panels ke saath teen bug production me dikhe:
+//   1. dashboard crash: "Cannot read properties of undefined (reading 'total')"
+//   2. watchdog har 30s me 40-800 stream band karke naye banata tha (log flood)
+//   3. slot 'recovering' me hamesha ke liye atak jata tha (har 30s me loop)
+
+test('36. Dashboard snapshot me health/desiredRunning hote hain (crash fix)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-36-'));
+  const db = new ToingDb({ dbPath: path.join(dir, 'db.sqlite'), dataDir: dir, encryptionKey: 'k36' });
+  try {
+    const engine = new OtpEngine({
+      db,
+      toingClient: {},
+      logger: { info() {}, warn() {} },
+      getRuntimeConfig: () => ({}),
+      listPoolNumbers: async () => [],
+      fetchImpl: async () => ({ ok: true, status: 200, body: null, text: async () => '' }),
+    });
+
+    const snap = engine.getSnapshot();
+    // Ye teen keys na hone se bot-ui ka buildDashboard crash karta tha.
+    assert.ok(snap.health, 'health object hona chahiye');
+    assert.equal(typeof snap.health.total, 'number', 'health.total number hona chahiye');
+    for (const k of ['desiredRunning', 'activeLanes', 'createdInRun', 'skippedRegisteredInRun', 'otpTimeoutsInRun', 'lastError']) {
+      assert.ok(k in snap, `${k} snapshot me hona chahiye`);
+    }
+    assert.equal(snap.desiredRunning, false, 'start se pehle desiredRunning false');
+  } finally {
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('37. Stream churn: CONNECTING stream stale nahi hai, OPEN hi restart hota hai', async () => {
+  const hub = new OtpHub({
+    db: null,
+    logger: { info() {}, warn() {} },
+    fetchImpl: async () => ({ ok: true, status: 200, body: null, text: async () => '' }),
+  });
+  try {
+    // fetch resolve nahi hota (abort tak) — stream CONNECTING par atka rahega.
+    hub.fetchImpl = (_url, opts) => new Promise((_resolve, reject) => {
+      opts?.signal?.addEventListener?.('abort', () => reject(new Error('aborted')));
+    });
+    const sources = Array.from({ length: 40 }, (_, i) => ({
+      id: `p${i}`, name: `panel-${i}`, url: `https://p${i}.firebaseio.com`,
+    }));
+    hub.startPanels(sources);
+    await new Promise((r) => setTimeout(r, 50));
+
+    assert.equal(hub.streams.size, 40);
+    // Purana bug: ye 40 return karta tha aur har 30s me 40 stream dobara
+    // khol deta tha. Ab connecting streams ko chhedna nahi chahiye.
+    assert.equal(hub.revalidateStreams(sources), 0, 'CONNECTING streams restart nahi hone chahiye');
+    assert.equal(hub.streams.size, 40, 'stream count wahi rahe');
+  } finally {
+    await hub.stopPanels();
+  }
+});

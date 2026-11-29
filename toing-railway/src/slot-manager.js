@@ -63,6 +63,16 @@ export class SlotManager {
     const activeStages = new Set(['connecting', 'claiming', 'checking', 'sending_otp', 'waiting_otp', 'verifying', 'exporting']);
     for (const worker of this.workers.values()) {
       if (!worker.running) continue;
+
+      // Recovery ke baad bhi wapas na aaye to hard restart. Warna slot
+      // hamesha ke liye 'recovering' me baith jata hai — na kaam, na stop.
+      if (worker.stage === 'recovering') {
+        if (now - worker.stageStartedAt > 20_000) {
+          await worker.hardRestart().catch(() => {});
+        }
+        continue;
+      }
+
       if (!activeStages.has(worker.stage)) continue;
       const ageMs = now - worker.stageStartedAt;
       if (ageMs > cfg.slotStuckTimeoutMs) {
@@ -72,7 +82,9 @@ export class SlotManager {
   }
 
   async startAll() {
-    if (this.getRuntimeConfig().firebaseMode) return { started: 0, totalEnabled: 0, reason: 'firebase_mode' };
+    // NOTE: `firebaseMode` ab koi gate nahi hai. OTP engine (Firebase) aur
+    // Telegram slots do alag pipeline hain — dono SAATH chalte hain.
+    // Pehle yahan return kar dete the, isliye engine ON hote hi slots band.
     if (this._startingAll) return { started: 0, alreadyStarting: true };
     this._startingAll = true;
     this.desiredRunning = true;
@@ -147,7 +159,7 @@ export class SlotManager {
   }
 
   async startSlot(accountId) {
-    if (this.getRuntimeConfig().firebaseMode) return { ok: false, reason: 'firebase_mode' };
+    // (yeh bhi pehle slots ko firebase mode me band kar deta tha)
     const acc = this.db.getAccountById(accountId, { includeSession: true });
     if (!acc) return { ok: false, reason: 'not_found' };
     if (!acc.session) return { ok: false, reason: acc.decryptError || 'empty_session' };

@@ -92,6 +92,9 @@ export class OtpEngine {
     this.lastScan = { at: 0, added: 0, error: '' };
     this.deadPanels = new Map(); // sourceKey -> { error, at, name }
     this.exhausted = false;
+    // Dashboard ise padhta hai. start()/stop() isko set karte hain.
+    this.desiredRunning = false;
+    this.lastError = '';
   }
 
   _aborted() {
@@ -129,8 +132,10 @@ export class OtpEngine {
     }
 
     this.running = true;
+    this.desiredRunning = true;
     this.startedAt = Date.now();
     this.exhausted = false;
+    this.lastError = '';
 
     const cfg = this.getRuntimeConfig();
     this.hub.startPanels(sources);
@@ -155,8 +160,14 @@ export class OtpEngine {
   }
 
   async stop({ gracefulMs = 5_000 } = {}) {
-    if (!this.running) return { ok: true, already: true };
+    if (!this.running) {
+      // desiredRunning ko bhi neeche karo — warna dashboard "chal raha hai"
+      // dikhata rehta hai jabki kuch nahi chal raha.
+      this.desiredRunning = false;
+      return { ok: true, already: true };
+    }
     this.running = false;
+    this.desiredRunning = false;
     this._wakeAll();
 
     const loops = this._loops;
@@ -218,7 +229,8 @@ export class OtpEngine {
         'UPDATE firebase_sources SET quarantined_until = ?, last_error = ?, fail_streak = fail_streak + 1 WHERE id = ?',
       ).run(Date.now() + 30 * 60_000, String(error || '').slice(0, 160), key);
     } catch { /* best-effort */ }
-    this._log('warn', `☠️ Panel dead — ${source?.name || key}: ${String(error).slice(0, 90)}`);
+    // Hub pehle hi `[OTP-Hub] panel X DEAD: ...` log kar chuka hai.
+    // Dobara log karna hi 800-panel log flood ka aadha hissa tha.
   }
 
   // ── STOCK ───────────────────────────────────────────────────────────────
@@ -584,6 +596,32 @@ export class OtpEngine {
         ageMin: Math.round((now - d.at) / 60_000),
       })),
       lastScan: this.lastScan,
+      // ── Dashboard compatibility ─────────────────────────────────────────
+      // bot-ui/buildDashboard purane FirebaseManager ka shape maangta hai.
+      // Ye keys na dene se `fbSnap.health.total` par Telegraf crash hota tha
+      // ("Cannot read properties of undefined (reading 'total')").
+      desiredRunning: this.desiredRunning === true,
+      health: this._healthSnapshot(),
+      activeLanes: this.inflight.size,
+      createdInRun: this.stats.exported,
+      skippedRegisteredInRun: this.stats.login,
+      otpTimeoutsInRun: this.stats.otpTimeouts,
+      lastError: this.lastError || '',
+    };
+  }
+
+  // Panels ka health summary — DB ka apna helper use karo, duplicate SQL nahi.
+  // (Pehle yahan alag SQL tha jo galat columns padhta tha aur dashboard
+  //  `health.total` par crash kar deta tha.)
+  _healthSnapshot() {
+    try {
+      const h = this.db.getFirebaseHealthSummary?.();
+      if (h && typeof h.total === 'number') return h;
+    } catch { /* fall through */ }
+    const hub = this.hub.snapshot();
+    return {
+      total: hub.streams, live: hub.open, open: hub.open,
+      failed: hub.failed, quarantined: 0, neverTried: 0,
     };
   }
 }

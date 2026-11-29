@@ -105,6 +105,10 @@ export class FirebaseStream {
     this._loop = null;
     this._stopped = false;
     this._parser = new SseParser();
+    // Log spam rok — 800 panels x har 2s = Railway ka 500 logs/sec limit.
+    // Ek hi error pehli baar + phir har 10th attempt par.
+    this._lastLoggedErr = '';
+    this._lastLoggedAt = 0;
   }
 
   _setState(state, error = '') {
@@ -172,8 +176,11 @@ export class FirebaseStream {
 
         if (!res?.ok) {
           const txt = await res?.text?.().catch(() => '') || '';
-          // 401/403/423 = permanent; retry ka koi fayda nahi
-          if (/\b(401|403|423)\b/.test(`${res?.status || ''} ${txt}`)) {
+          // 401/403/423/404 = permanent; retry ka koi fayda nahi.
+          // ⚠️ 402 (peak connections) yahan NAHI hai — wo temporary hai,
+          // retry se theek ho jata hai. Ise permanent maanna hi kai panel
+          // hamesha ke liye band kar deta tha.
+          if (/\b(401|403|404|423)\b/.test(`${res?.status || ''} ${txt}`)) {
             this._setState(STREAM_STATE.FAILED, `HTTP ${res.status} ${txt.slice(0, 120)}`.trim());
             return;
           }
@@ -181,6 +188,7 @@ export class FirebaseStream {
         }
 
         this._setState(STREAM_STATE.OPEN);
+        this._lastLoggedErr = '';
         this.connectedAt = Date.now();
         this.lastEventAt = Date.now();
         ok = true;
@@ -200,11 +208,26 @@ export class FirebaseStream {
 
       if (this._stopped) break;
       this.reconnects += 1;
-      await this._waiter(this.reconnectDelayMs * Math.min(3, this.reconnects));
+      // Exponential-ish backoff with a cap. Pehle 3x par ruk jata tha, isliye
+      // 402 (peak connections) wale panel har 6s me hammer karte rehte the.
+      const delay = Math.min(30_000, this.reconnectDelayMs * Math.min(8, this.reconnects));
+      await this._waiter(delay);
       if (this._stopped) break;
-      if (!ok) this.logger?.warn?.(`[Stream] ${this.source?.name || 'panel'} reconnect #${this.reconnects}: ${this.lastError}`);
+      if (!ok) this._logReconnect();
     }
     this._setState(STREAM_STATE.CLOSED);
+  }
+
+  // Reconnect log ko throttle karo. Wajah badli ho to turant bolo.
+  _logReconnect() {
+    const now = Date.now();
+    const same = this.lastError === this._lastLoggedErr;
+    if (same && now - this._lastLoggedAt < 120_000) return;
+    this._lastLoggedErr = this.lastError;
+    this._lastLoggedAt = now;
+    this.logger?.warn?.(
+      `[Stream] ${this.source?.name || 'panel'} reconnect #${this.reconnects}: ${this.lastError}`
+    );
   }
 
   async _consume(res) {
@@ -250,10 +273,20 @@ export class FirebaseStream {
     }
   }
 
-  // Stream zinda hai? (keep-alive 2 min me ek baar aata hai)
+  // Stream zinda hai?
+  // ⚠️ Sirf OPEN stream hi "stale" ho sakta hai. CONNECTING/CLOSED/FAILED ko
+  // stale maan lena hi 816-stream churn ki jad thi: watchdog har 30s me
+  // connect ho rahe streams ko band karke naye banata rehta tha.
   isStale(now = Date.now()) {
-    if (this.state !== STREAM_STATE.OPEN) return true;
+    if (this.state !== STREAM_STATE.OPEN) return false;
     return now - Math.max(this.lastEventAt, this.connectedAt) > KEEPALIVE_GRACE_MS;
+  }
+
+  // Isse turant band karke wapas connect karo (purana object hi rehta hai).
+  restart() {
+    if (this._stopped) return false;
+    try { this._abort?.abort(); } catch { /* ignore */ }
+    return true;
   }
 
   snapshot() {
