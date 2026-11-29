@@ -828,6 +828,25 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
       `⚠️ fails: probe ${st.probeFails} · send ${st.sendFails} · verify ${st.verifyFails} · export ${st.exportFails} · timeout ${st.otpTimeouts}`,
     );
 
+    // ☠️ DEAD PANELS — sabse pehle, kyunki yahi "0 sessions" ka asli karan hota hai
+    if (snap.deadSources > 0) {
+      lines.push('', '☠️ <b>DEAD FIREBASE PANEL</b> — yahan se OTP kabhi nahi aayega');
+      for (const d of (snap.deadSourceList || []).slice(0, 3)) {
+        lines.push(
+          `• <code>${esc(d.name || d.key)}</code> — <b>${esc(String(d.error).slice(0, 90))}</b>`,
+        );
+        if (d.url) lines.push(`  <i>${esc(String(d.url).slice(0, 70))}</i>`);
+      }
+      lines.push(
+        '',
+        '🔧 <b>Kya karna hai:</b>',
+        '1️⃣ Us Firebase project ko console me dobara activate karo, <b>ya</b>',
+        '2️⃣ 🔥 FB Panel me naya source add karo (naya database URL + auth)',
+        '',
+        '<i>Jab tak ye panel dead hai, isse OTP nahi aa sakta — numbers bachane ke liye ise pipeline se hata diya hai.</i>',
+      );
+    }
+
     // 🪫 POOL KHATAM — owner ko saaf dikhe ki "idle" kyun hai aur kab chalega
     if (snap.exhausted) {
       const x = snap.exhaustion || {};
@@ -931,6 +950,26 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
     }
 
     const w = started.workers;
+
+    // ☠️ Start hote hi panchayat: koi panel dead hai to turant batao.
+    // Prod me owner ko 5 minute tak pata nahi chala ki database deactivated
+    // hai — panel me bas "0 sessions" dikh raha tha.
+    try {
+      const early = engine.getSnapshot();
+      if (early.deadSources > 0) {
+        const d = (early.deadSourceList || [])[0] || {};
+        await ctx.reply([
+          '☠️ <b>WARNING — DEAD FIREBASE PANEL</b>',
+          '',
+          `<code>${esc(d.name || d.key || '?')}</code>`,
+          `<b>${esc(String(d.error || '').slice(0, 120))}</b>`,
+          '',
+          'Is panel se OTP kabhi nahi aayega — numbers bachane ke liye hata diya gaya hai.',
+          '🔧 Naya source add karo: 🔥 FB Panel → ➕ Add source',
+        ].join('\n'), { parse_mode: 'HTML' }).catch(() => {});
+      }
+    } catch { /* warning best-effort */ }
+
     await ctx.reply([
       '🏭 <b>FACTORY STARTED</b> — sab kuch ek saath chal raha hai',
       '',
@@ -950,6 +989,16 @@ export function registerBotUi({ bot, db, slotManager, firebaseManager = null, to
         const snap = engine.getSnapshot();
         const busy = Object.entries(snap.counts).filter(([, n]) => n > 0)
           .map(([k, n]) => `${k}:${n}`).join(' · ') || 'idle';
+        if (snap.deadSources > 0) {
+          const d = (snap.deadSourceList || [])[0] || {};
+          await ctx.reply(
+            `☠️ <b>DEAD PANEL</b> — <code>${esc(d.name || d.key || '?')}</code>\n`
+            + `<b>${esc(String(d.error || '').slice(0, 100))}</b>\n`
+            + '🔧 Naya Firebase source add karo — is panel se OTP nahi aayega.',
+            { parse_mode: 'HTML' },
+          );
+          return;
+        }
         if (snap.exhausted) {
           const x = snap.exhaustion || {};
           await ctx.reply(
