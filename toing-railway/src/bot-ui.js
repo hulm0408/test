@@ -448,7 +448,7 @@ export function registerBotUi({
       `• 🚫 <b>already_registered</b> (pehle se reg, 30d): <code>${bd.already_registered || 0}</code>`,
       `• ⛔ <b>suspended</b> (account suspended, 30d): <code>${bd.suspended || 0}</code>`,
       `• 📦 <b>seed</b> (purane JSON backups, 30d): <code>${bd.seed || 0}</code>`,
-      `• ⏱ <b>otp_timeout_cool</b> (OTP nahi aaya, 10m): <code>${bd.otp_timeout_cool || 0}</code>`,
+      `• ⏱ <b>otp_timeout_cool</b> (OTP sach me nahi aaya, ${getRuntimeConfig().otpTimeoutCooldownMin ?? 10}m): <code>${bd.otp_timeout_cool || 0}</code>`,
       `• 🛑 <b>send_otp_blocked</b> (limit, 2h): <code>${bd.send_otp_blocked || 0}</code>`,
       `• ❌ <b>engine_fail</b> (10m): <code>${bd.engine_fail || 0}</code>`,
       bd.other ? `• 🔹 <b>other</b>: <code>${bd.other}</code>` : '',
