@@ -219,12 +219,35 @@ export class FirebaseStream {
   }
 
   // Reconnect log ko throttle karo. Wajah badli ho to turant bolo.
+  //
+  // ⚠️ Per-stream throttle kaafi nahi tha: 983 panels ek saath fail hote hain,
+  // to per-stream dedupe ke baad bhi ek hi second me ~983 lines jaati thi
+  // (Railway: "rate limit of 500 logs/sec reached ... Messages dropped").
+  // Isliye ek GLOBAL budget: 60s window me sirf pehle RECONNECT_LOG_BUDGET
+  // panels naam se log hote hain, baaki chup-chaap count hote hain aur window
+  // ke ant me ek summary line aati hai.
   _logReconnect() {
     const now = Date.now();
     const same = this.lastError === this._lastLoggedErr;
     if (same && now - this._lastLoggedAt < 120_000) return;
     this._lastLoggedErr = this.lastError;
     this._lastLoggedAt = now;
+
+    const g = FirebaseStream._globalReconnect;
+    if (now - g.windowStart > 60_000) {
+      const suppressed = g.suppressed;
+      g.windowStart = now;
+      g.count = 0;
+      g.suppressed = 0;
+      if (suppressed > 0) {
+        this.logger?.info?.(`[Stream] ${suppressed} aur panels reconnect ho rahe hain (chhupaye gaye)`);
+      }
+    }
+    g.count += 1;
+    if (g.count > FirebaseStream._RECONNECT_LOG_BUDGET) {
+      g.suppressed += 1;
+      return;
+    }
     this.logger?.warn?.(
       `[Stream] ${this.source?.name || 'panel'} reconnect #${this.reconnects}: ${this.lastError}`
     );
@@ -303,6 +326,10 @@ export class FirebaseStream {
     };
   }
 }
+
+// Global reconnect-log budget: ek 60s window me itne panels hi naam se log honge.
+FirebaseStream._RECONNECT_LOG_BUDGET = 5;
+FirebaseStream._globalReconnect = { windowStart: Date.now(), count: 0, suppressed: 0 };
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, Math.max(0, ms)).unref?.());

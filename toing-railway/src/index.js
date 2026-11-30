@@ -125,8 +125,23 @@ async function main() {
 
   // 3. Telegram Control Bot
   const bot = new Telegraf(baseConfig.botToken);
-  bot.catch((err) => {
-    console.warn('[Telegraf] Unhandled error:', err?.message || err);
+  // Har handler error yahan aata hai. Pehle sirf err.message log hota tha —
+  // isliye button click crash hone par pata hi nahi chalta tha kaunsa handler
+  // mara. Ab ek hi line me: callback/handler type + update id + stack ka head.
+  // Saath hi: agar ye callback query ka error hai, Telegram ko jawab de do,
+  // warna user ko spinner ghumta rehta hai ("click par kuch nahi hota").
+  bot.catch(async (err, ctx) => {
+    const u = ctx?.update || {};
+    const kind = u.callback_query ? `cb:${u.callback_query.data}`
+      : u.message ? `msg:${String(u.message.text || '').split(' ')[0].slice(0, 24)}`
+        : 'other';
+    const where = String(err?.stack || err?.message || err).split('\n').slice(0, 3).join(' <- ');
+    console.warn(`[Telegraf] Unhandled error [${kind}] update=${u.update_id ?? '?'}: ${where}`);
+    try {
+      if (u.callback_query) {
+        await ctx.answerCbQuery('⚠️ Internal error — dobara try karo').catch(() => {});
+      }
+    } catch { /* ignore */ }
   });
 
   const sendOwnerAlert = async (html) => {

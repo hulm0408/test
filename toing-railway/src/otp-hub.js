@@ -138,6 +138,11 @@ export class OtpHub {
       codes: 0, matched: 0, unmatched: 0, waiters: 0, timeouts: 0,
     };
     this.recent = []; // last N OTPs (panel ke liye)
+    // Dead-panel dedupe: har panel ek hi baar count hota hai, log 30s me ek line.
+    this._deadPanels = new Set();
+    this._deadReasons = new Map();
+    this._deadFlushTimer = null;
+    this._deadPending = 0;
   }
 
   // Panels ke liye ek ya zyada stream kholo.
@@ -148,6 +153,41 @@ export class OtpHub {
       this._openStream(source, key);
     }
     return this.streams.size;
+  }
+
+  // Ek dead panel = ek count, ek reason. Log sirf throttled aggregate.
+  _recordDead(source, key, error) {
+    const reason = String(error || 'unknown').slice(0, 80);
+    if (this._deadPanels.has(key)) {
+      // Same panel dobara fail — pehle se known, koi log nahi.
+      this._deadReasons.set(key, reason);
+      return;
+    }
+    this._deadPanels.add(key);
+    this._deadReasons.set(key, reason);
+    this._deadPending += 1;
+    if (this._deadFlushTimer) return;
+    this._deadFlushTimer = setTimeout(() => {
+      this._deadFlushTimer = null;
+      const added = this._deadPending;
+      this._deadPending = 0;
+      if (added <= 0) return;
+      const byReason = new Map();
+      for (const r of this._deadReasons.values()) {
+        byReason.set(r, (byReason.get(r) || 0) + 1);
+      }
+      const top = [...byReason.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
+      const parts = top.map(([r, n]) => `${n}× ${r}`).join(' | ');
+      this.logger?.warn?.(
+        `[OTP-Hub] ${this._deadPanels.size} panel DEAD (+${added} naye) — ${parts}`,
+      );
+    }, 30000);
+    if (this._deadFlushTimer.unref) this._deadFlushTimer.unref();
+  }
+
+  // Panel dead list (dashboard/health ke liye)
+  getDeadPanelCount() {
+    return this._deadPanels ? this._deadPanels.size : 0;
   }
 
   _openStream(source, key, { quiet = false } = {}) {
@@ -161,7 +201,11 @@ export class OtpHub {
         if (state === STREAM_STATE.OPEN) this.stats.open += 1;
         if (state === STREAM_STATE.FAILED) {
           this.stats.dead = (this.stats.dead || 0) + 1;
-          this.logger?.warn?.(`[OTP-Hub] panel ${source?.name || key} DEAD: ${String(error).slice(0, 100)}`);
+          // ⚠️ Yahan pehle har panel ke liye har retry par ek line chhapti thi.
+          // 983 panels × repeat = ~740 lines / 40s -> Railway ka 500 logs/sec
+          // cap hit, "Messages dropped: 266". Ab sirf count karte hain aur
+          // 30s me ek aggregate line. (Spam = bug, per standing requirement.)
+          this._recordDead(source, key, error);
           try { this.onPanelDead?.(source, error); } catch { /* ignore */ }
         }
       },
