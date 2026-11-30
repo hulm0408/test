@@ -86,7 +86,7 @@ export class OtpEngine {
       added: 0, probed: 0, sent: 0, waiting: 0, otp: 0, verified: 0,
       exported: 0, failed: 0, probeFails: 0, sendFails: 0,
       verifyFails: 0, exportFails: 0, otpTimeouts: 0,
-      fresh: 0, login: 0, scans: 0, deadPanels: 0,
+      fresh: 0, login: 0, scans: 0, deadPanels: 0, skipped: 0,
     };
     this.startedAt = 0;
     this.lastScan = { at: 0, added: 0, error: '' };
@@ -397,9 +397,21 @@ export class OtpEngine {
           continue;
         }
         if (!sendRes?.ok) {
+          // ⚡ SKIP RULE (Blinkit): provider ne `skip: true` bola to number
+          // chhod do — OTP bekar nahi jayega, retry nahi. Toing me already
+          // registered = login mode (JSON banta hai), par Blinkit me owner
+          // ka rule hai: already registered = default SKIP.
+          if (sendRes?.skip === true) {
+            this.stats.skipped += 1;
+            this._drop(phone);
+            try { this.db.releaseClaim(phone, laneId); } catch { /* ignore */ }
+            this._log('info', `⏭ SKIP ${phone} — already registered (${sendRes.reason || 'provider rule'})`);
+            continue;
+          }
+
           this.stats.sendFails += 1;
           const reason = String(sendRes?.reason || 'send_otp failed');
-          // already registered → login mode se ek retry
+          // already registered → login mode se ek retry (Toing behaviour)
           if (/already\s*registered/i.test(reason) && mode !== 'login') {
             const retry = await this.toingClient.sendOtp(phone, { shouldAbort: () => !this._running() })
               .catch(() => ({ ok: false }));
