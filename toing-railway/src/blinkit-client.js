@@ -34,10 +34,19 @@ const TRANSIENT_RE = /(expecting value|timed?\s*out|timeout|socket|econnreset|et
 export function detectAlreadyRegistered(data) {
   if (!data || typeof data !== 'object') return false;
 
-  for (const k of [
-    'registered', 'account_found', 'already_registered', 'is_registered',
-    'exists', 'user_exists', 'phone_exists',
-  ]) {
+  // ⚠️ SABSE PEHLE: agar sid/tid/device_id mila to OTP PAAKKA bheja gaya hai.
+  // Us response me `exists`/`registered` jaisa koi benign field ho bhi to
+  // already-registered nahi maan sakte. Prod me `exists: true` akela hi
+  // trigger tha, isliye numbers jhooth-much already-registered ban rahe the
+  // (ek bhi account nahi bana).
+  const hasOtpSession = Boolean(
+    data.sid || data.tid || data.device_id || data.deviceId || data.session_id,
+  );
+  if (hasOtpSession) return false;
+
+  // Sirf strong, explicit flags. `exists` / `user_exists` / `phone_exists`
+  // hata diye — wo normal success payload me bhi aate hain.
+  for (const k of ['registered', 'account_found', 'already_registered', 'is_registered']) {
     if (data[k] === true) return true;
   }
 
@@ -48,7 +57,7 @@ export function detectAlreadyRegistered(data) {
   if (!text) return false;
 
   const low = text.toLowerCase();
-  return /account found|already registered|found\s+\d{10}\s+registered|registered\.?\s*click|existing account|already.*exist|login.*instead/.test(low);
+  return /account found|already registered|found\s+\d{10}\s+registered|registered\.?\s*click|existing account|login.*instead/.test(low);
 }
 
 function normPhone(val = '') {

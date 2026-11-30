@@ -6,6 +6,7 @@
 import { classifyTelegramError, isConnectionError } from './telegram-health.js';
 import { nextFailoverProfileId } from './otp-profiles.js';
 import { TelegramSlotClient } from './telegram-slot-client.js';
+import { isValidOtpCode } from './otp-parser.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, Number(ms) || 0)));
 
@@ -382,7 +383,17 @@ export class SlotWorker {
   async _claimLockedPhone(cfg) {
     const excludeSet = new Set(this.localExcludes);
     const maxFastSkips = 14;
-    const ignoreAlreadyRegistered = cfg.skipRegistered !== true;
+    // ⚠️ `skipRegistered` Toing ka concept hai: wahan already-registered number
+    // par LOGIN ho jata hai, JSON banta hai. Blinkit par already-registered
+    // number se kuch nahi milta (send-otp skip, koi token nahi) — usko dobara
+    // try karna sirf 30s OTP budget jalata hai.
+    //
+    // Prod log: `skipRegistered=false` (default) ki wajah se ignore=true ho raha
+    // tha aur same numbers (6299523776, 8001160521, ...) baar baar
+    // already_registered skip hote rehte the — ek bhi account nahi bana.
+    // Isliye Blinkit par bypass band: already_registered cooldown hamesha lagu.
+    const providerBypassAllowed = this._providerTag() !== 'blinkit';
+    const ignoreAlreadyRegistered = providerBypassAllowed && cfg.skipRegistered !== true;
 
     for (let skip = 0; skip < maxFastSkips; skip++) {
       if (this._isAborted()) return { ok: false, aborted: true };
@@ -820,7 +831,10 @@ export class SlotWorker {
         totalRefreshAttempts += Number(otpRes?.attempts || 0);
         if (otpRes.aborted || this._isAborted()) return;
 
-        if (!otpRes.ok || !/^\d{6}$/.test(String(otpRes.code || ''))) {
+        // ⚠️ Yahan pehle `^\d{6}$` tha — Blinkit 4-digit OTP bhejta hai, isliye
+        // har valid OTP "timeout" ban jata tha (log: "2.3s me koi OTP nahi aaya",
+        // 0 refreshes). Provider ke hisaab se length check hota hai.
+        if (!otpRes.ok || !isValidOtpCode(otpRes.code, this._providerTag())) {
           const timedOutPhone = lockedPhone;
           this.db.incrementAccountAttempt(this.account.id, { failed: true });
           this.db.recordMetric(this.account.id, 'otp_timeout', Date.now() - cycleStart);

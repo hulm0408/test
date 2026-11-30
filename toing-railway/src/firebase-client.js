@@ -399,12 +399,26 @@ function messageTsOf(v) {
   return _parseTs(t);
 }
 
+// Pehle sirf 6-digit pick hota tha -> Blinkit ka 4-digit OTP drop.
+// Ab provider brand line pehle dekhte hain, phir 6-digit, phir (Blinkit ke liye)
+// 4-digit. Purana 6-digit behaviour bilkul waisa hi hai.
 export function _extractSixDigitCode(text) {
   const src = String(text ?? '');
   if (!src) return '';
   const pick6 = (s) => (s.match(/(?<!\d)\d{6}(?!\d)/) || [])[0] || '';
-  const swiggyLine = src.split(/\r?\n/).find((l) => /swiggy|swgtns|toing/i.test(l)) || '';
-  return pick6(swiggyLine) || pick6(src);
+  const pick4 = (s) => {
+    const m = (s.match(/(?<!\d)\d{4}(?!\d)/g) || []).find((d) => !/^(?:19|20)\d{2}$/.test(d));
+    return m || '';
+  };
+  const brandLine = src.split(/\r?\n/)
+    .find((l) => /swiggy|swgtns|toing|blinkit|blnkit/i.test(l)) || '';
+  const blinkit = /blinkit|blnkit/i.test(src);
+  const sharp = (s) => {
+    const m6 = pick6(s);
+    if (m6) return m6;
+    return blinkit ? pick4(s) : '';
+  };
+  return sharp(brandLine) || sharp(src);
 }
 
 function candidateFrom(idKey, v, via, meta = '') {
