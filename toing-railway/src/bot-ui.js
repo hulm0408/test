@@ -179,7 +179,7 @@ export function registerBotUi({
         `⚡ <b>FB Lanes:</b> <code>${fbSnap.activeLanes}/${cfg.firebaseConcurrency}</code> · <b>FB OTP Timeout:</b> <code>${Math.round(cfg.firebaseOtpTimeoutMs / 1000)}s</code>`,
         fbStageLine ? `🔄 <b>Stages:</b> <code>${esc(fbStageLine)}</code>` : '',
         `📤 <b>Delivery Queue:</b> <code>${d.pending}</code> pending · <code>${d.sent}</code> sent · <code>${d.failed}</code> failed`,
-        `🔑 <b>Toing Keys:</b> <code>${snap.toing.keysCount}</code> · <b>HTTP Gate:</b> <code>${snap.toing.semaphore.active}/${snap.toing.semaphore.limit}</code> (429: ${snap.toing.rateLimited429})`,
+        `🔑 <b>${activeName() === 'blinkit' ? 'Blinkit Key' : 'Toing Keys'}:</b> <code>${snap.toing?.keysCount ?? 0}</code> · <b>HTTP Gate:</b> <code>${snap.toing?.semaphore?.active ?? 0}/${snap.toing?.semaphore?.limit ?? 0}</code> (429: ${snap.toing?.rateLimited429 ?? 0})`,
       ].filter(Boolean)
       : [
         `🌐 <b>TOING PRO — 50-SLOT CLUSTER</b>  [${rateStatus}]`,
@@ -192,7 +192,7 @@ export function registerBotUi({
         `👥 <b>Slots:</b> <code>${snap.totalSlots}/${cfg.maxSlots}</code>  (🟢 ${snap.readyCount} live · ⏳ ${snap.cooldownCount} cool · ⛔ ${snap.deadCount} dead · ⚪ ${snap.disabledCount} off)`,
         tgStageLine ? `🔄 <b>Stages:</b> <code>${esc(tgStageLine)}</code>` : '',
         `📤 <b>Delivery Queue:</b> <code>${d.pending}</code> pending · <code>${d.sent}</code> sent · <code>${d.failed}</code> failed`,
-        `🔑 <b>Toing Keys:</b> <code>${snap.toing.keysCount}</code> · <b>HTTP Gate:</b> <code>${snap.toing.semaphore.active}/${snap.toing.semaphore.limit}</code> (429: ${snap.toing.rateLimited429})`,
+        `🔑 <b>${activeName() === 'blinkit' ? 'Blinkit Key' : 'Toing Keys'}:</b> <code>${snap.toing?.keysCount ?? 0}</code> · <b>HTTP Gate:</b> <code>${snap.toing?.semaphore?.active ?? 0}/${snap.toing?.semaphore?.limit ?? 0}</code> (429: ${snap.toing?.rateLimited429 ?? 0})`,
         `🤖 <b>OTP Bot:</b> <code>${esc(cfg.defaultOtpBot)}</code> · <b>OTP Timeout:</b> <code>${Math.round(cfg.otpTimeoutMs / 1000)}s</code> · <b>Filter:</b> <code>${cfg.skipRegistered === true ? 'Fresh Only' : 'All Numbers ✅'}</code>`,
         `🔥 <b>Firebase Fresh-Only Mode:</b> <code>OFF</code> (${fbSnap.health.total} saved databases)`,
         presenceLine,
@@ -1227,11 +1227,12 @@ export function registerBotUi({
     };
   }
 
+  // Har exit path par visible feedback — silent click = bug.
   async function setProvider(ctx, name) {
     const target = String(name || '').toLowerCase();
     if (!providerList[target]) {
       await ctx.reply(`❌ Provider <code>${esc(target)}</code> nahi hai.`, { parse_mode: 'HTML' }).catch(() => {});
-      return;
+      return false;
     }
 
     // Blinkit chunte hi key ek baar check — galat key par OTP bekar jate hain.
@@ -1245,11 +1246,19 @@ export function registerBotUi({
           '',
           'Settings me sahi <code>BLKP-...</code> key set karo.',
         ].join('\n'), { parse_mode: 'HTML' }).catch(() => {});
-        return;
+        return false;
       }
     }
 
-    db.setSetting('otpProvider', target);
+    try {
+      db.setSetting('otpProvider', target);
+    } catch (e) {
+      await ctx.reply(
+        `❌ <b>Provider save nahi hua</b>\n<code>${esc(String(e?.message || e))}</code>`,
+        { parse_mode: 'HTML' },
+      ).catch(() => {});
+      return false;
+    }
 
     await ctx.reply([
       `✅ <b>Provider: ${providerLabel(target)}</b>`,
@@ -1263,6 +1272,7 @@ export function registerBotUi({
       '',
       '📊 <code>/engine</code> — dono pipelines live',
     ].join('\n'), { parse_mode: 'HTML' }).catch(() => {});
+    return true;
   }
 
   bot.command(['provider', 'otpprovider'], async (ctx) => {
@@ -1276,19 +1286,22 @@ export function registerBotUi({
     await ctx.editMessageText(text, extra).catch(() => ctx.reply(text, extra));
   });
 
-  bot.action('provider_set_toing', async (ctx) => {
-    await ctx.answerCbQuery('Toing…').catch(() => {});
-    await setProvider(ctx, 'toing');
+  // Provider switch: answerCbQuery PEHLE (toast turant), phir kaam, phir panel.
+  // Panel edit fail ho (purana message delete ho gaya / 48h limit) to naya reply —
+  // warna user ko lagta hai click ne kuch kiya hi nahi.
+  async function applyProvider(ctx, target) {
+    await ctx.answerCbQuery(target === 'blinkit' ? '⚡ Blinkit' : '🌐 Toing').catch(() => {});
+    const ok = await setProvider(ctx, target);
+    if (!ok) return;
     const { text, extra } = buildProviderPanel();
-    await ctx.editMessageText(text, extra).catch(() => {});
-  });
+    const edited = await ctx.editMessageText(text, extra)
+      .then(() => true)
+      .catch(() => false);
+    if (!edited) await ctx.reply(text, extra).catch(() => {});
+  }
 
-  bot.action('provider_set_blinkit', async (ctx) => {
-    await ctx.answerCbQuery('Blinkit…').catch(() => {});
-    await setProvider(ctx, 'blinkit');
-    const { text, extra } = buildProviderPanel();
-    await ctx.editMessageText(text, extra).catch(() => {});
-  });
+  bot.action('provider_set_toing', (ctx) => applyProvider(ctx, 'toing'));
+  bot.action('provider_set_blinkit', (ctx) => applyProvider(ctx, 'blinkit'));
 
   bot.command(['engine', 'factory', 'reg', 'register', 'otp'], async (ctx) => {
     const { text, extra } = buildEnginePanel();

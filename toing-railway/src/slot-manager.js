@@ -264,7 +264,21 @@ export class SlotManager {
     const accounts = this.db.listAccounts({ includeSession: false });
     const throughput = this.db.getThroughputStats(now);
     const delivery = this.db.getDeliveryStats();
-    const toing = this.toingClient.getStats();
+    // Provider ka getStats() shape alag ho sakta hai (Blinkit vs Toing).
+    // Ye dashboard ka core hai — ek missing key se poora UI crash ho jata tha
+    // ("Cannot read properties of undefined (reading 'active')").
+    const rawStats = this.toingClient?.getStats?.() || {};
+    const toing = {
+      requests: Number(rawStats.requests || 0),
+      rateLimited429: Number(rawStats.rateLimited429 || 0),
+      networkErrors: Number(rawStats.networkErrors || 0),
+      keysCount: Number(rawStats.keysCount || 0),
+      semaphore: {
+        active: Number(rawStats.semaphore?.active || 0),
+        queued: Number(rawStats.semaphore?.queued || 0),
+        limit: Number(rawStats.semaphore?.limit || 0),
+      },
+    };
 
     const stages = {};
     let runningCount = 0;

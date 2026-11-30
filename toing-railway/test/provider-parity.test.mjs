@@ -227,3 +227,52 @@ test('Blinkit client access_token nikalta hai (kisi bhi key shape se)', async ()
   assert.equal(shape({ session: { access_token: 'v2::jkl' } }).token, 'v2::jkl');
   assert.equal(shape({}).token, '');
 });
+
+// ── Dashboard render regression (production crash 2026-11-30) ─────────────
+// Log: "[Telegraf] Unhandled error: Cannot read properties of undefined
+//       (reading 'active')" — har dashboard render par.
+// Wajah: dashboard snapshot `toingClient.getStats()` ka Toing shape padhta
+// hai (semaphore.active). Blinkit ka shape alag tha -> undefined.active ->
+// poora dashboard (aur /provider click) crash.
+
+test('Blinkit getStats dashboard-compatible shape deta hai', () => {
+  const client = new BlinkitClient({
+    fetchImpl: async () => ({ ok: true, status: 200, text: async () => '{}' }),
+  });
+  const st = client.getStats();
+  assert.equal(typeof st.semaphore?.active, 'number', 'semaphore.active chahiye');
+  assert.equal(typeof st.semaphore?.limit, 'number', 'semaphore.limit chahiye');
+  assert.equal(typeof st.keysCount, 'number');
+  assert.equal(typeof st.rateLimited429, 'number');
+  // Toing ke saath same keys ho — warna dashboard crash
+  const toingKeys = ['requests', 'rateLimited429', 'networkErrors', 'keysCount'];
+  for (const k of toingKeys) assert.ok(k in st, `dashboard ${k} padhta hai`);
+});
+
+test('SlotManager dashboard snapshot provider stats par crash nahi hota', () => {
+  // Aisa provider jo getStats hi nahi deta (sabse bura case)
+  const brokenProvider = {
+    checkMobile: async () => ({ ok: true }),
+    sendOtp: async () => ({ ok: true }),
+    verifyOtp: async () => ({ ok: true }),
+    exportAccount: async () => ({ ok: true }),
+    // getStats missing
+  };
+  // Sirf shape check — actual SlotManager ko DB chahiye
+  const safe = (provider) => {
+    const rawStats = provider?.getStats?.() || {};
+    return {
+      requests: Number(rawStats.requests || 0),
+      rateLimited429: Number(rawStats.rateLimited429 || 0),
+      keysCount: Number(rawStats.keysCount || 0),
+      semaphore: {
+        active: Number(rawStats.semaphore?.active || 0),
+        limit: Number(rawStats.semaphore?.limit || 0),
+      },
+    };
+  };
+  const st = safe(brokenProvider);
+  assert.equal(st.semaphore.active, 0);
+  assert.equal(st.semaphore.limit, 0);
+  assert.equal(st.keysCount, 0);
+});

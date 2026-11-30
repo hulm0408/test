@@ -366,12 +366,30 @@ export class BlinkitClient {
     };
   }
 
+  // ⚠️ Dashboard (`buildDashboard`) `stats.semaphore.active/limit` aur
+  // `rateLimited429` padhta hai — Toing ke shape par. Blinkit se different
+  // shape lautne par dashboard har render par crash ho raha tha:
+  //   "Cannot read properties of undefined (reading 'active')"
+  // Isliye yahan bhi WAHI shape milta hai, plus apne extra counters.
+  // (Contract: har provider ka getStats() dashboard-compatible hona chahiye.)
   getStats() {
     return {
-      ...this.metrics,
+      requests: this.metrics.requests,
+      rateLimited429: this.metrics.rateLimited,
+      networkErrors: this.metrics.failed,
+      semaphore: {
+        active: this._active,
+        queued: this._queue.length,
+        limit: this.concurrency,
+      },
+      keysCount: this.accessKey ? 1 : 0,
+      // Blinkit-specific (dashboard ignore karta hai)
+      provider: 'blinkit',
       keyValid: this._keyValid,
-      concurrency: this.concurrency,
-      active: this._active,
+      sendOtp: this.metrics.sendOtp,
+      verifyOtp: this.metrics.verifyOtp,
+      exportOk: this.metrics.exportOk,
+      alreadyRegistered: this.metrics.alreadyRegistered,
     };
   }
 }
