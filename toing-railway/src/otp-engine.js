@@ -282,8 +282,8 @@ export class OtpEngine {
     let nextFree = '';
     try {
       const row = this.db.db.prepare(
-        'SELECT COUNT(*) AS c, MIN(cooldown_until) AS nx FROM used_numbers WHERE cooldown_until > ?',
-      ).get(Date.now()) || {};
+        'SELECT COUNT(*) AS c, MIN(cooldown_until) AS nx FROM used_numbers WHERE cooldown_until > ? AND service = ?',
+      ).get(Date.now(), this._providerTag()) || {};
       blocked = Number(row.c || 0);
       const nx = Number(row.nx || 0);
       if (nx > Date.now()) nextFree = `${Math.ceil((nx - Date.now()) / 60_000)}m`;
@@ -327,7 +327,11 @@ export class OtpEngine {
           if (added >= needed || !this._running()) break;
           const phone = String(entry?.phone || '');
           if (!phone || this.stockSeen.has(phone) || this.inflight.has(phone)) continue;
-          if (this.db.isPhoneBlocked(phone, now, { ignoreAlreadyRegistered: false })) continue;
+          // Per-service cooldown: sirf ACTIVE provider ka block dekho.
+          // Blinkit par ye number fresh ho sakta hai jabki Toing par cooked.
+          if (this.db.isPhoneBlocked(phone, now, {
+            ignoreAlreadyRegistered: false, service: this._providerTag(),
+          })) continue;
 
           this.stock.push({ ...entry, phone, source });
           this.stockSeen.add(phone);
@@ -365,6 +369,7 @@ export class OtpEngine {
         // 1. claim
         const claim = this.db.tryClaimPhone(phone, laneId, {
           ttlMs: otpTimeoutMs + 30_000, ignoreAlreadyRegistered: false,
+          service: this._providerTag(),
         });
         if (!claim.ok) { this._drop(phone); continue; }
 
@@ -528,6 +533,7 @@ export class OtpEngine {
     try {
       this.db.markNumberUsed(phone, {
         status: 'engine_fail', slotId: -1, cooldownMs: 10 * 60_000, source: 'engine',
+        service: this._providerTag(),
       });
     } catch { /* ignore */ }
     this._setStage(phone, E_STAGE.FAIL, reason);

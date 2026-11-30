@@ -18,6 +18,20 @@ import {
   DEFAULT_FIREBASE_URL,
 } from './firebase-seed-urls.js';
 
+// Cooldown har service ka alag — is column ki value yahi normalize karta hai.
+// `source` field (jo pehle 'toing_check' / 'swiggy_block' / 'engine' jaisa tha)
+// se bhi infer hota hai, taaki purane call sites bina change chalein.
+export const SERVICES = ['toing', 'blinkit'];
+export function normalizeService(value) {
+  const v = String(value || '').toLowerCase().trim();
+  if (!v) return 'toing';
+  if (v === 'blinkit' || v.startsWith('blinkit') || v.includes('blinkit')) return 'blinkit';
+  if (v === 'toing' || v.startsWith('toing') || v.includes('toing') || v.includes('swiggy') || v.includes('swgtns')) return 'toing';
+  // 'engine', 'check', 'seed' etc. — provider-neutral, active provider par na
+  // daalein: caller ko explicit service dena chahiye. Safe default toing.
+  return 'toing';
+}
+
 export const FIREBASE_FAIL_THRESHOLD = 2;
 export const FIREBASE_QUARANTINE_MS = 30 * 60_000;
 // OTP delivery failures are weighted differently from pool-load failures:
@@ -85,16 +99,27 @@ export class ToingDb {
         updated_at INTEGER NOT NULL
       );
 
+      -- ⚠️ PK = (phone, service), sirf phone NAHI.
+      -- Cooldown har provider ka ALAG hota hai: Toing par number block ho jaye
+      -- to Blinkit par wahi number bilkul fresh hai, aur ulta bhi. Pehle phone
+      -- akela PK tha isliye ek service ka cooldown doosri service ko bhi
+      -- maar deta tha (aur /cooldowns me ek hi mixed counter dikhta tha).
       CREATE TABLE IF NOT EXISTS used_numbers (
-        phone TEXT PRIMARY KEY,
+        phone TEXT NOT NULL,
+        service TEXT NOT NULL DEFAULT 'toing',
         status TEXT NOT NULL DEFAULT 'extracted',
         account_key TEXT NOT NULL DEFAULT '',
         slot_id INTEGER NOT NULL DEFAULT 0,
         extracted_at INTEGER NOT NULL,
         cooldown_until INTEGER NOT NULL,
-        source TEXT NOT NULL DEFAULT 'toing'
+        source TEXT NOT NULL DEFAULT 'toing',
+        PRIMARY KEY (phone, service)
       );
       CREATE INDEX IF NOT EXISTS idx_used_numbers_cooldown ON used_numbers(cooldown_until);
+      -- NOTE: service index yahan nahi banate — purane DB me column hi nahi
+      -- hota (CREATE TABLE IF NOT EXISTS no-op chal jata hai) aur index banate
+      -- waqt "no such column: service" phat jata. Wo index migration ke baad
+      -- banta hai (_migrateUsedNumbersService).
 
       CREATE TABLE IF NOT EXISTS active_claims (
         phone TEXT PRIMARY KEY,
@@ -249,6 +274,55 @@ export class ToingDb {
     addColumn('firebase_sources', 'otp_quarantined_until', 'otp_quarantined_until INTEGER NOT NULL DEFAULT 0');
     addColumn('firebase_sources', 'otp_best_latency_ms', 'otp_best_latency_ms INTEGER NOT NULL DEFAULT 0');
     addColumn('firebase_devices', 'last_ok_latency_ms', 'last_ok_latency_ms INTEGER NOT NULL DEFAULT 0');
+
+    // ── used_numbers: phone-only PK -> (phone, service) composite PK ────────
+    // Purane DB me PK sirf `phone` tha. SQLite PK badal nahi sakta, isliye
+    // table recreate karte hain. Purani rows `service='toing'` (unka source
+    // wahi tha) — Toing ka counter aage se chalta rahega, Blinkit 0 se shuru.
+    this._migrateUsedNumbersService();
+
+    // Ab table pakka (phone, service) shape me hai — index safely bana sakte hain.
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_used_numbers_service ON used_numbers(service, cooldown_until)');
+  }
+
+  _migrateUsedNumbersService() {
+    let cols = [];
+    try {
+      cols = this.db.prepare('PRAGMA table_info(used_numbers)').all().map((c) => String(c.name));
+    } catch {
+      return;
+    }
+    if (!cols.length) return;
+    if (cols.includes('service')) return; // naya schema — kuch nahi karna
+
+    // Purana schema. Lekin pehle: agar kisi ne yahan se PK hata diya ho to
+    // bhi idempotent rahe — data copy karke naya table banao.
+    this.withTransaction(() => {
+      this.db.exec('ALTER TABLE used_numbers RENAME TO used_numbers_old');
+      this.db.exec(`
+        CREATE TABLE used_numbers (
+          phone TEXT NOT NULL,
+          service TEXT NOT NULL DEFAULT 'toing',
+          status TEXT NOT NULL DEFAULT 'extracted',
+          account_key TEXT NOT NULL DEFAULT '',
+          slot_id INTEGER NOT NULL DEFAULT 0,
+          extracted_at INTEGER NOT NULL,
+          cooldown_until INTEGER NOT NULL,
+          source TEXT NOT NULL DEFAULT 'toing',
+          PRIMARY KEY (phone, service)
+        )
+      `);
+      this.db.exec(`
+        INSERT OR IGNORE INTO used_numbers
+          (phone, service, status, account_key, slot_id, extracted_at, cooldown_until, source)
+        SELECT phone, 'toing', status, account_key, slot_id, extracted_at, cooldown_until, source
+        FROM used_numbers_old
+      `);
+      this.db.exec('DROP TABLE used_numbers_old');
+      this.db.exec('CREATE INDEX IF NOT EXISTS idx_used_numbers_cooldown ON used_numbers(cooldown_until)');
+      this.db.exec('CREATE INDEX IF NOT EXISTS idx_used_numbers_service ON used_numbers(service, cooldown_until)');
+    });
+    console.log('[DB] used_numbers migrated -> per-service cooldown (legacy rows = toing)');
   }
 
   withTransaction(fn) {
@@ -323,10 +397,10 @@ export class ToingDb {
     let kept = 0;
     let expired = 0;
 
-    const selectStmt = this.db.prepare('SELECT phone FROM used_numbers WHERE phone = ?');
+    const selectStmt = this.db.prepare("SELECT phone FROM used_numbers WHERE phone = ? AND service = 'toing'");
     const insertStmt = this.db.prepare(`
-      INSERT OR IGNORE INTO used_numbers (phone, status, account_key, slot_id, extracted_at, cooldown_until, source)
-      VALUES (?, 'seed', '', 0, ?, ?, 'seed')
+      INSERT OR IGNORE INTO used_numbers (phone, service, status, account_key, slot_id, extracted_at, cooldown_until, source)
+      VALUES (?, 'toing', 'seed', '', 0, ?, ?, 'seed')
     `);
 
     const seen = new Set();
@@ -598,13 +672,21 @@ export class ToingDb {
   // ── Atomic Phone Claim Guard (cross-slot deduplication) ────────────────────
   // Guarantees TWO slots out of 50 can NEVER process the same mobile number
   // simultaneously, and no number inside its cooldown is ever reused.
-  tryClaimPhone(rawPhone, slotId, { ttlMs = 120_000, now = Date.now(), ignoreAlreadyRegistered = false } = {}) {
+  tryClaimPhone(rawPhone, slotId, {
+    ttlMs = 120_000,
+    now = Date.now(),
+    ignoreAlreadyRegistered = false,
+    service = 'toing',
+  } = {}) {
     const phone = normalizePhone10(rawPhone);
     if (!phone) return { ok: false, reason: 'invalid_phone' };
+    const svc = normalizeService(service);
 
     return this.withTransaction(() => {
-      // 1. Check used_numbers cooldown
-      const used = this.db.prepare('SELECT cooldown_until, status FROM used_numbers WHERE phone = ?').get(phone);
+      // 1. Check used_numbers cooldown — SIRF is service ka.
+      const used = this.db
+        .prepare('SELECT cooldown_until, status FROM used_numbers WHERE phone = ? AND service = ?')
+        .get(phone, svc);
       if (used && Number(used.cooldown_until) > now) {
         const allowBypass = Boolean(ignoreAlreadyRegistered) && used.status === 'already_registered';
         if (!allowBypass) {
@@ -612,6 +694,7 @@ export class ToingDb {
             ok: false,
             reason: 'cooldown',
             phone,
+            service: svc,
             untilMs: Number(used.cooldown_until),
             remainingMs: Math.max(0, Number(used.cooldown_until) - now),
             status: used.status,
@@ -640,7 +723,7 @@ export class ToingDb {
         VALUES (?, ?, 'claimed', ?, ?)
       `).run(phone, Number(slotId), now, now + Math.max(15_000, Number(ttlMs) || 120_000));
 
-      return { ok: true, phone };
+      return { ok: true, phone, service: svc };
     });
   }
 
@@ -679,13 +762,17 @@ export class ToingDb {
     return Number(res.changes || 0);
   }
 
-  getUsedNumber(rawPhone) {
+  getUsedNumber(rawPhone, { service = 'toing' } = {}) {
     const phone = normalizePhone10(rawPhone);
     if (!phone) return null;
-    const row = this.db.prepare('SELECT phone, status, account_key, slot_id, extracted_at, cooldown_until, source FROM used_numbers WHERE phone = ?').get(phone);
+    const svc = normalizeService(service);
+    const row = this.db
+      .prepare('SELECT phone, service, status, account_key, slot_id, extracted_at, cooldown_until, source FROM used_numbers WHERE phone = ? AND service = ?')
+      .get(phone, svc);
     if (!row) return null;
     return {
       phone: row.phone,
+      service: row.service || svc,
       status: row.status || '',
       accountKey: row.account_key || '',
       slotId: Number(row.slot_id || 0),
@@ -695,10 +782,13 @@ export class ToingDb {
     };
   }
 
-  isPhoneBlocked(rawPhone, now = Date.now(), { ignoreAlreadyRegistered = false } = {}) {
+  isPhoneBlocked(rawPhone, now = Date.now(), { ignoreAlreadyRegistered = false, service = 'toing' } = {}) {
     const phone = normalizePhone10(rawPhone);
     if (!phone) return true;
-    const used = this.db.prepare('SELECT cooldown_until, status FROM used_numbers WHERE phone = ?').get(phone);
+    const svc = normalizeService(service);
+    const used = this.db
+      .prepare('SELECT cooldown_until, status FROM used_numbers WHERE phone = ? AND service = ?')
+      .get(phone, svc);
     if (used && Number(used.cooldown_until) > now) {
       const allowBypass = Boolean(ignoreAlreadyRegistered) && used.status === 'already_registered';
       if (!allowBypass) return true;
@@ -718,19 +808,23 @@ export class ToingDb {
     source = 'toing_check',
     accountKey = '',
     now = Date.now(),
+    service = '',
   } = {}) {
     const phone = normalizePhone10(rawPhone);
     if (!phone) return { ok: false, reason: 'invalid_phone' };
+    // service explicit na ho to source se infer (e.g. 'engine' -> active provider)
+    const svc = normalizeService(service || source);
     const effectiveCooldownMs = cooldownMs > 0
       ? Number(cooldownMs)
       : Math.max(1, Number(cooldownDays) || 30) * 24 * 60 * 60 * 1000;
     const cooldownUntil = now + effectiveCooldownMs;
 
     this.withTransaction(() => {
+      // Conflict sirf SAME service par — doosri service ka cooldown chhua nahi.
       this.db.prepare(`
-        INSERT INTO used_numbers (phone, status, account_key, slot_id, extracted_at, cooldown_until, source)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(phone) DO UPDATE SET
+        INSERT INTO used_numbers (phone, service, status, account_key, slot_id, extracted_at, cooldown_until, source)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(phone, service) DO UPDATE SET
           status = CASE
             WHEN used_numbers.status = 'extracted' AND used_numbers.cooldown_until > excluded.cooldown_until THEN used_numbers.status
             ELSE excluded.status
@@ -742,48 +836,71 @@ export class ToingDb {
             WHEN used_numbers.status = 'extracted' AND used_numbers.cooldown_until > excluded.cooldown_until THEN used_numbers.source
             ELSE excluded.source
           END
-      `).run(phone, String(status), String(accountKey || ''), Number(slotId) || 0, now, cooldownUntil, String(source));
+      `).run(phone, svc, String(status), String(accountKey || ''), Number(slotId) || 0, now, cooldownUntil, String(source));
 
       this.db.prepare('DELETE FROM active_claims WHERE phone = ?').run(phone);
     });
 
-    return { ok: true, phone, status, cooldownUntil };
+    return { ok: true, phone, service: svc, status, cooldownUntil };
   }
 
-  getCooldownBreakdown(now = Date.now()) {
-    const rows = this.db.prepare(`
-      SELECT status, COUNT(*) AS cnt
-      FROM used_numbers
-      WHERE cooldown_until > ?
-      GROUP BY status
-    `).all(now);
+  // Per-service breakdown. `service` na do to SAB services mila ke (purana
+  // behaviour) + `byService` map — dashboard dono dikhata hai.
+  getCooldownBreakdown(now = Date.now(), { service = '' } = {}) {
+    const svc = service ? normalizeService(service) : '';
+    const rows = svc
+      ? this.db.prepare(`
+          SELECT service, status, COUNT(*) AS cnt
+          FROM used_numbers
+          WHERE cooldown_until > ? AND service = ?
+          GROUP BY service, status
+        `).all(now, svc)
+      : this.db.prepare(`
+          SELECT service, status, COUNT(*) AS cnt
+          FROM used_numbers
+          WHERE cooldown_until > ?
+          GROUP BY service, status
+        `).all(now);
 
-    const out = {
+    const emptyBreakdown = () => ({
       extracted: 0,
       already_registered: 0,
       suspended: 0,
       seed: 0,
       otp_timeout_cool: 0,
       send_otp_blocked: 0,
+      engine_fail: 0,
       other: 0,
       total: 0,
-    };
+    });
+
+    const out = emptyBreakdown();
+    const byService = {};
     for (const r of rows) {
       const k = String(r.status || 'other');
       const n = Number(r.cnt || 0);
+      const sName = normalizeService(r.service);
       out.total += n;
-      if (Object.prototype.hasOwnProperty.call(out, k)) {
-        out[k] += n;
-      } else {
-        out.other += n;
-      }
+      if (Object.prototype.hasOwnProperty.call(out, k)) out[k] += n;
+      else out.other += n;
+      if (!byService[sName]) byService[sName] = emptyBreakdown();
+      byService[sName].total += n;
+      if (Object.prototype.hasOwnProperty.call(byService[sName], k)) byService[sName][k] += n;
+      else byService[sName].other += n;
     }
+    out.byService = byService;
     return out;
   }
 
-  clearCooldownsByStatus(statuses = []) {
+  // Cooldown clear. `service` do to SIRF us service ka (default: jis par call
+  // hua). Warna ek service clear karte waqt doosri ka data ud jata tha.
+  clearCooldownsByStatus(statuses = [], { service = '' } = {}) {
+    const svc = service ? normalizeService(service) : '';
+    const svcWhere = svc ? ' AND service = ?' : '';
+    const svcArgs = svc ? [svc] : [];
+
     if (statuses === 'all' || (Array.isArray(statuses) && statuses.includes('all'))) {
-      const res = this.db.prepare('DELETE FROM used_numbers').run();
+      const res = this.db.prepare(`DELETE FROM used_numbers WHERE 1=1${svcWhere}`).run(...svcArgs);
       return Number(res.changes || 0);
     }
     const list = (Array.isArray(statuses) ? statuses : [statuses])
@@ -791,7 +908,9 @@ export class ToingDb {
       .filter(Boolean);
     if (!list.length) return 0;
     const placeholders = list.map(() => '?').join(', ');
-    const res = this.db.prepare(`DELETE FROM used_numbers WHERE status IN (${placeholders})`).run(...list);
+    const res = this.db
+      .prepare(`DELETE FROM used_numbers WHERE status IN (${placeholders})${svcWhere}`)
+      .run(...list, ...svcArgs);
     return Number(res.changes || 0);
   }
 
@@ -837,7 +956,7 @@ export class ToingDb {
     const rawJson = JSON.stringify(fileJson, null, 2);
     const safeFileName = String(fileName || '').trim() || `toing-${cleanPhone}.json`;
     const cooldownUntil = now + Math.max(1, Number(cooldownDays) || 30) * 24 * 60 * 60 * 1000;
-    const accountKey = `toing_${cleanPhone}`;
+    const accountKey = `${provider}_${cleanPhone}`;
 
     const result = this.withTransaction(() => {
       // 1. Save exported session
@@ -863,18 +982,19 @@ export class ToingDb {
       );
       const sessionId = Number(ins.lastInsertRowid);
 
-      // 2. Lock phone in used_numbers for 30-day cooldown
+      // 2. Lock phone in used_numbers for 30-day cooldown — SIRF is provider ke liye.
+      //    (Blinkit ka account bana to Toing par number fresh hi rahega.)
       this.db.prepare(`
-        INSERT INTO used_numbers (phone, status, account_key, slot_id, extracted_at, cooldown_until, source)
-        VALUES (?, 'extracted', ?, ?, ?, ?, 'toing')
-        ON CONFLICT(phone) DO UPDATE SET
+        INSERT INTO used_numbers (phone, service, status, account_key, slot_id, extracted_at, cooldown_until, source)
+        VALUES (?, ?, 'extracted', ?, ?, ?, ?, ?)
+        ON CONFLICT(phone, service) DO UPDATE SET
           status = 'extracted',
           account_key = excluded.account_key,
           slot_id = excluded.slot_id,
           extracted_at = excluded.extracted_at,
           cooldown_until = excluded.cooldown_until,
-          source = 'toing'
-      `).run(cleanPhone, accountKey, Number(slotId) || 0, now, cooldownUntil);
+          source = excluded.source
+      `).run(cleanPhone, provider, accountKey, Number(slotId) || 0, now, cooldownUntil, provider);
 
       // 3. Release in-flight active claim
       this.db.prepare('DELETE FROM active_claims WHERE phone = ?').run(cleanPhone);
@@ -1117,6 +1237,10 @@ export class ToingDb {
 
     const totalSessions = Number(this.db.prepare('SELECT COUNT(*) AS c FROM toing_sessions').get()?.c || 0);
     const usedActive = Number(this.db.prepare('SELECT COUNT(*) AS c FROM used_numbers WHERE cooldown_until > ?').get(now)?.c || 0);
+    const usedByService = {};
+    for (const r of this.db.prepare('SELECT service, COUNT(*) AS c FROM used_numbers WHERE cooldown_until > ? GROUP BY service').all(now)) {
+      usedByService[normalizeService(r.service)] = Number(r.c || 0);
+    }
     const activeClaims = Number(this.db.prepare('SELECT COUNT(*) AS c FROM active_claims WHERE expires_at > ?').get(now)?.c || 0);
 
     return {
@@ -1136,6 +1260,7 @@ export class ToingDb {
       totalSessions,
       usedActive,
       activeClaims,
+      usedByService,
     };
   }
 
