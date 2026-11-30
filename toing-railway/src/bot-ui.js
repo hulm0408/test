@@ -1,4 +1,6 @@
 // ===== Telegram Control Bot UI (Telegraf) — Pure Toing 50-Slot Cluster =====
+import fs from 'node:fs';
+import path from 'node:path';
 import { Markup } from 'telegraf';
 import QRCode from 'qrcode';
 import { OTP_BOT_PROFILES, OTP_BOT_PROFILE_IDS, normalizeOtpBotProfileId } from './otp-profiles.js';
@@ -2158,7 +2160,39 @@ export function registerBotUi({
   });
 
   bot.action('cool_clear_all_yes', async (ctx) => {
-    const removed = db.clearCooldownsByStatus('all', { service: activeName() });
+    const svc = activeName();
+    const dateStr = new Date().toISOString().slice(0, 10);
+    let backupRows = [];
+    try {
+      backupRows = db.db.prepare(
+        'SELECT phone, service, status, account_key, slot_id, extracted_at, cooldown_until, source FROM used_numbers WHERE service = ? ORDER BY extracted_at DESC'
+      ).all(svc);
+    } catch { /* ignore */ }
+
+    if (backupRows.length > 0) {
+      const fileName = `${svc}-cooldown-backup-${dateStr}.json`;
+      const payload = JSON.stringify({
+        service: svc,
+        backedUpAt: new Date().toISOString(),
+        date: dateStr,
+        count: backupRows.length,
+        numbers: backupRows.map((r) => r.phone),
+        entries: backupRows,
+      }, null, 2);
+      try {
+        const dir = path.dirname(db.dbPath || '/data/toing.db');
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, fileName), payload, 'utf8');
+      } catch { /* ignore disk error */ }
+      try {
+        await ctx.replyWithDocument(
+          { source: Buffer.from(payload, 'utf8'), filename: fileName },
+          { caption: `📦 ${svc.toUpperCase()} cooldown backup (${backupRows.length} numbers) — ${dateStr}` }
+        );
+      } catch { /* ignore tg send error */ }
+    }
+
+    const removed = db.clearCooldownsByStatus('all', { service: svc });
     db.setSetting('skipSeedOnBoot', true);
     slotManager.clearAllLocalExcludes();
     await ctx.answerCbQuery(`🗑 ${removed} cooldown(s) cleared`).catch(() => {});
