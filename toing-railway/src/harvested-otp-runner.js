@@ -11,6 +11,7 @@
 // par chali jaati hai.
 
 import { extractNumbersFromText } from './number-harvest.js';
+import { otpLengthRange } from './otp-parser.js';
 import { isSearchNumberButton } from './number-harvest.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, Number(ms) || 0)));
@@ -194,13 +195,16 @@ export class HarvestedOtpRunner {
         return '';
       }
     }
-    // Fallback: screen text se 6-digit code nikaalo.
+    // Fallback: screen text se code nikaalo. Length provider ke hisaab se —
+    // Blinkit 4-digit, Toing 6-digit. Hardcoded 6 se Blinkit OTP chhoot jata tha.
+    const { min, max } = otpLengthRange(this.provider || this.getRuntimeConfig?.().otpProvider);
+    const codeRe = new RegExp(`(?<!\\d)\\d{${min === max ? min : `${min},${max}`}}(?!\\d)`);
     const deadline = Date.now() + this.otpTimeoutMs;
     while (Date.now() < deadline) {
       if (this._aborted()) return '';
       const screen = await this._screen().catch(() => null);
-      const match = String(screen?.text || '').match(/(?<!\d)\d{6}(?!\d)/);
-      if (match) return match[0];
+      const match = String(screen?.text || '').match(codeRe);
+      if (match && !/^(?:19|20)\d{2}$/.test(match[0])) return match[0];
       await sleep(1_500);
     }
     return '';

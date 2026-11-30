@@ -140,6 +140,28 @@ export function isKnownOtpSender(value = '') {
   return isToingSender(value) || isBlinkitSender(value);
 }
 
+// Provider ka OTP kitne digit ka hota hai.
+//   toing / swiggy -> 6 (fixed)
+//   blinkit        -> 4-6
+// ⚠️ Ye check kabhi bhi hardcoded `^\d{6}$` nahi hona chahiye — slot-worker me
+// wahi tha aur Blinkit ke valid 4-digit OTP ko "timeout" maan ke number 10m
+// cooldown par daal deta tha (bot ne 2.3s me "OTP nahi aaya" bol diya, jabki
+// OTP aa chuka tha).
+export function otpLengthRange(provider = '') {
+  return normalizeFancyText(String(provider || '')).toLowerCase().includes('blinkit')
+    ? { min: 4, max: 6 }
+    : { min: 6, max: 6 };
+}
+
+export function isValidOtpCode(code, provider = '') {
+  const digits = String(code ?? '').replace(/\D/g, '');
+  if (!digits) return false;
+  const { min, max } = otpLengthRange(provider);
+  if (digits.length < min || digits.length > max) return false;
+  if (/^(?:19|20)\d{2}$/.test(digits)) return false;
+  return digits === String(code ?? '').trim();
+}
+
 const isYearLike = (digits = '') => /^(?:19|20)\d{2}$/.test(String(digits));
 
 // Sender ke hisaab se OTP ki length:
