@@ -93,6 +93,13 @@ export function loadConfig(env = process.env) {
 
     // Firebase Fresh-Only Mode (toggleable ON/OFF from Telegram UI / /firebase)
     firebaseMode: envBool(env, 'FIREBASE_MODE', false),
+    // ── OTP provider ──────────────────────────────────────────────────────
+    // 'toing'   = Toing API (default)
+    // 'blinkit' = Blinkit Pro (storelex.store/webapp)
+    // Registry me hone par engine/slots usi client par chalte hain.
+    otpProvider: String(env.OTP_PROVIDER || 'toing').toLowerCase(),
+    blinkitBaseUrl: env.BLINKIT_PRO_BASE_URL || 'https://storelex.store/webapp',
+    blinkitAccessKey: env.BLINKIT_ACCESS_KEY || '',
     firebaseConcurrency: envInt(env, 'FIREBASE_CONCURRENCY', 12, 1, 30),
     firebaseOtpTimeoutMs: envInt(env, 'FIREBASE_OTP_TIMEOUT_MS', 60_000, 15_000, 180_000),
     // ── BLITZ engine (batch OTP waiting) ──────────────────────────────────

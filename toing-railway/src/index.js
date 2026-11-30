@@ -4,6 +4,7 @@ import { Telegraf } from 'telegraf';
 import { loadConfig } from './config.js';
 import { ToingDb, bootstrapEnvSessions } from './db.js';
 import { ToingClient } from './toing-client.js';
+import { BlinkitClient } from './blinkit-client.js';
 import { SlotManager } from './slot-manager.js';
 import { OtpEngine } from './otp-engine.js';
 import { parseFirebaseSourceBulkInput, listPoolNumbers as fbListPoolNumbers } from './firebase-client.js';
@@ -89,6 +90,10 @@ async function main() {
       firebaseOtpTimeoutMs: Number(s.firebaseOtpTimeoutMs) || baseConfig.firebaseOtpTimeoutMs,
       firebaseOtpProbeMs: Number(s.firebaseOtpProbeMs) || baseConfig.firebaseOtpProbeMs,
       firebaseActiveWindowMs: Number(s.firebaseActiveWindowMs) || baseConfig.firebaseActiveWindowMs,
+      // ── OTP provider (Toing / Blinkit) ─────────────────────────────────
+      otpProvider: String(s.otpProvider || baseConfig.otpProvider || 'toing').toLowerCase(),
+      blinkitBaseUrl: String(s.blinkitBaseUrl || baseConfig.blinkitBaseUrl || '').replace(/\/+$/, ''),
+      blinkitAccessKey: String(s.blinkitAccessKey || baseConfig.blinkitAccessKey || ''),
     };
   };
 
@@ -98,6 +103,25 @@ async function main() {
     getAccessKeys: () => getRuntimeConfig().toingAccessKeys,
     concurrency: getRuntimeConfig().toingHttpConcurrency,
   });
+
+  // 2b. ⚡ Blinkit Pro client — Toing ke bilkul same interface par.
+  //     Dono ek hi registry me rehte hain, isliye `otpProvider` badalne se
+  //     poori pipeline (engine + slots) us provider par chali jati hai.
+  //     Koi engine code duplicate nahi.
+  const blinkitClient = new BlinkitClient({
+    baseUrl: getRuntimeConfig().blinkitBaseUrl,
+    accessKey: getRuntimeConfig().blinkitAccessKey,
+  });
+
+  const providerRegistry = {
+    toing: toingClient,
+    blinkit: blinkitClient,
+  };
+
+  // Abhi kaun sa provider chal raha hai (runtime setting se).
+  const activeProvider = () => providerRegistry[getRuntimeConfig().otpProvider] || toingClient;
+  const activeProviderName = () => (providerRegistry[getRuntimeConfig().otpProvider]
+    ? getRuntimeConfig().otpProvider : 'toing');
 
   // 3. Telegram Control Bot
   const bot = new Telegraf(baseConfig.botToken);
@@ -115,7 +139,14 @@ async function main() {
   // 4. 50-Slot Parallel Manager (Telegram OTP Bots)
   const slotManager = new SlotManager({
     db,
-    toingClient,
+    // Proxy — provider runtime par badal sakta hai (Toing <-> Blinkit)
+    toingClient: {
+      checkMobile: (...a) => activeProvider().checkMobile(...a),
+      sendOtp: (...a) => activeProvider().sendOtp(...a),
+      verifyOtp: (...a) => activeProvider().verifyOtp(...a),
+      exportAccount: (...a) => activeProvider().exportAccount(...a),
+      getStats: () => activeProvider().getStats?.(),
+    },
     getRuntimeConfig,
     onSignupSuccess: ({ slotNo, phone, isNew, durationMs }) => {
       console.log(`[Toing OK] Slot #${slotNo} | ${phone} | ${isNew ? 'NEW' : 'EXISTING'} | ${(durationMs / 1000).toFixed(1)}s`);
@@ -134,7 +165,13 @@ async function main() {
   //     Numbers Firebase panels se, OTP bhi panels ke stream se (push, poll nahi).
   const otpEngine = new OtpEngine({
     db,
-    toingClient,
+    toingClient: {
+      checkMobile: (...a) => activeProvider().checkMobile(...a),
+      sendOtp: (...a) => activeProvider().sendOtp(...a),
+      verifyOtp: (...a) => activeProvider().verifyOtp(...a),
+      exportAccount: (...a) => activeProvider().exportAccount(...a),
+      getStats: () => activeProvider().getStats?.(),
+    },
     logger: console,
     getRuntimeConfig,
     listPoolNumbers: fbListPoolNumbers,
@@ -165,7 +202,12 @@ async function main() {
     },
   });
 
-  const botUi = registerBotUi({ bot, db, slotManager, otpEngine, toingClient, getRuntimeConfig, fetchImpl });
+  const botUi = registerBotUi({
+    bot, db, slotManager, otpEngine, toingClient, getRuntimeConfig, fetchImpl,
+    providers: providerRegistry,
+    getActiveProvider: activeProvider,
+    getActiveProviderName: activeProviderName,
+  });
 
   // 6. Start HTTP /health server immediately so Railway marks deployment healthy
   const healthServer = await startHealthServer({
@@ -209,7 +251,8 @@ async function main() {
     slotManager.startAll().catch((err) => console.warn('[Boot] Slot auto-resume error:', err?.message || err));
   }
   if (!(cfgNow.autoResume && (engineWasRunning || slotsWereRunning))) {
-    console.log(`[Boot] Ready (mode=${cfgNow.firebaseMode ? 'firebase' : 'telegram'}, slots=${accountCount}, fbSources=${fbSeedRes.total}). Send /start in Telegram to launch.`);
+    console.log(`[Boot] OTP provider: ${String(getRuntimeConfig().otpProvider || 'toing').toUpperCase()}`);
+  console.log(`[Boot] Ready (mode=${cfgNow.firebaseMode ? 'firebase' : 'telegram'}, slots=${accountCount}, fbSources=${fbSeedRes.total}). Send /start in Telegram to launch.`);
   }
 
   // 10. Graceful shutdown (Railway SIGTERM gives 30s)

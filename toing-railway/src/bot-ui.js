@@ -36,7 +36,22 @@ function fmtDuration(sec = 0) {
   return `${s}s`;
 }
 
-export function registerBotUi({ bot, db, slotManager, otpEngine = null, toingClient, getRuntimeConfig, fetchImpl = fetch }) {
+export function registerBotUi({
+  bot, db, slotManager, otpEngine = null, toingClient, getRuntimeConfig, fetchImpl = fetch,
+  // ⚡ Provider registry — Toing / Blinkit. Dono same interface par hain,
+  // isliye ek switch se poori pipeline badal jati hai.
+  providers = null,
+  getActiveProvider = null,
+  getActiveProviderName = null,
+}) {
+  const providerList = providers || { toing: toingClient };
+  const activeName = () => {
+    try {
+      if (getActiveProviderName) return getActiveProviderName();
+      return String(getRuntimeConfig().otpProvider || 'toing').toLowerCase();
+    } catch { return 'toing'; }
+  };
+  const providerLabel = (name = activeName()) => (name === 'blinkit' ? '⚡ Blinkit Pro' : '🌐 Toing');
   // Per-chat interactive state (import prompt / phone login flow / setkey prompt / fb_add prompt)
   const chatModes = new Map(); // chatId -> { type: 'import'|'setkey'|'login'|'fb_add', ... }
 
@@ -201,6 +216,7 @@ export function registerBotUi({ bot, db, slotManager, otpEngine = null, toingCli
         ),
         Markup.button.callback(`🔥 FB Panel (${fbSnap.health.total} DBs)`, 'act_fb_panel'),
         Markup.button.callback('🏭 OTP ENGINE', 'engine_panel'),
+        Markup.button.callback(providerLabel(), 'provider_panel'),
       ],
       [
         Markup.button.callback(`👥 Slots (${snap.totalSlots}/${cfg.maxSlots})`, 'slots_page_1'),
@@ -811,6 +827,7 @@ export function registerBotUi({ bot, db, slotManager, otpEngine = null, toingCli
 
     lines.push(
       snap.running ? '🟢 <b>RUNNING</b>' : '⚪️ <b>STOPPED</b>',
+      `🔀 Provider: <b>${providerLabel()}</b>${activeName() === 'blinkit' ? ' · ⏭ already-registered skip ON' : ' · 🔑 already-registered login'}`,
       `🎯 <b>${snap.perMinute}/min</b> · 🕐 ${snap.elapsedSec}s · 📥 stock ${snap.stock}`,
       `✅ <b>JSON: ${st.exported}</b> (🆕 ${st.fresh} new · 🔑 ${st.login} login)`,
       '',
@@ -831,6 +848,7 @@ export function registerBotUi({ bot, db, slotManager, otpEngine = null, toingCli
       `🕐 slots se JSON — 1h: <b>${slotSnap.throughput?.last1h ?? 0}</b> · run: <b>${slotSnap.createdInRun ?? 0}</b>`,
       '',
       `📊 <b>TOTAL JSON</b> (engine + slots): <b>${(st.exported || 0) + (slotSnap.createdInRun || 0)}</b>`,
+      `⏭ already-registered skip: <b>${st.skipped || 0}</b>`,
       '',
       `⚠️ fails: send ${st.sendFails} · verify ${st.verifyFails} · export ${st.exportFails} · OTP timeout ${st.otpTimeouts}`,
     );
@@ -1169,6 +1187,109 @@ export function registerBotUi({ bot, db, slotManager, otpEngine = null, toingCli
 
   // ── FACTORY commands & actions ───────────────────────────────────────────
   // ── 🏭 ENGINE commands ───────────────────────────────────────────────────
+  // ══════════════════════════════════════════════════════════════════════
+  // ⚡ PROVIDER SWITCH — Toing / Blinkit Pro
+  // ══════════════════════════════════════════════════════════════════════
+  // Dono providers ek hi interface par hain (checkMobile / sendOtp /
+  // verifyOtp / exportAccount), isliye switch karte hi engine aur slots
+  // dono usi provider par chale jate hain. Engine restart ki zaroorat nahi.
+  function buildProviderPanel() {
+    const cur = activeName();
+    const cfg = getRuntimeConfig();
+    const lines = [
+      '🔀 <b>OTP PROVIDER</b>',
+      '',
+      cur === 'blinkit'
+        ? '▶️ <b>Blinkit Pro</b> — active ✅'
+        : '▶️ <b>Toing</b> — active ✅',
+      '',
+      '🌐 <b>Toing</b>',
+      '   • <code>check_mobile</code> se pata chalta hai number naya hai ya purana',
+      '   • Already registered = <b>login mode</b> (JSON phir bhi banta hai)',
+      '',
+      '⚡ <b>Blinkit Pro</b> <i>(storelex.store/webapp)</i>',
+      '   • Blinkit API se OTP + session JSON',
+      '   • Already registered = <b>DEFAULT SKIP</b> ⏭ (OTP bekar nahi jata)',
+      `   • Key: <code>${cfg.blinkitAccessKey ? 'set ✅' : 'built-in ✅'}</code>`,
+      '',
+      `📦 Numbers: <b>Firebase panels</b> (dono me same) · OTP: <b>Firebase stream</b> (dono me same)`,
+    ];
+
+    const buttons = [];
+    if (cur !== 'toing') buttons.push([Markup.button.callback('🌐 Use Toing', 'provider_set_toing')]);
+    if (cur !== 'blinkit') buttons.push([Markup.button.callback('⚡ Use Blinkit Pro', 'provider_set_blinkit')]);
+    buttons.push([Markup.button.callback('🔄 Refresh', 'provider_panel')]);
+    buttons.push([Markup.button.callback('🏠 Dashboard', 'act_dash')]);
+
+    return {
+      text: lines.join('\n'),
+      extra: { parse_mode: 'HTML', ...Markup.inlineKeyboard(buttons) },
+    };
+  }
+
+  async function setProvider(ctx, name) {
+    const target = String(name || '').toLowerCase();
+    if (!providerList[target]) {
+      await ctx.reply(`❌ Provider <code>${esc(target)}</code> nahi hai.`, { parse_mode: 'HTML' }).catch(() => {});
+      return;
+    }
+
+    // Blinkit chunte hi key ek baar check — galat key par OTP bekar jate hain.
+    if (target === 'blinkit') {
+      const client = providerList.blinkit;
+      const keyCheck = await client.validateKey?.().catch(() => null);
+      if (keyCheck && keyCheck.valid === false) {
+        await ctx.reply([
+          '❌ <b>Blinkit key reject hui</b>',
+          `<code>${esc(keyCheck.reason || 'validate_key fail')}</code>`,
+          '',
+          'Settings me sahi <code>BLKP-...</code> key set karo.',
+        ].join('\n'), { parse_mode: 'HTML' }).catch(() => {});
+        return;
+      }
+    }
+
+    db.setSetting('otpProvider', target);
+
+    await ctx.reply([
+      `✅ <b>Provider: ${providerLabel(target)}</b>`,
+      '',
+      target === 'blinkit'
+        ? '⚡ Ab Blinkit IDs banengi.'
+        : '🌐 Ab Toing se JSON banenge.',
+      target === 'blinkit'
+        ? '⏭ Already registered number <b>default skip</b> hoga (OTP nahi bhejega).'
+        : '🔑 Already registered number login mode me chalega.',
+      '',
+      '📊 <code>/engine</code> — dono pipelines live',
+    ].join('\n'), { parse_mode: 'HTML' }).catch(() => {});
+  }
+
+  bot.command(['provider', 'otpprovider'], async (ctx) => {
+    const { text, extra } = buildProviderPanel();
+    await ctx.reply(text, extra);
+  });
+
+  bot.action('provider_panel', async (ctx) => {
+    await ctx.answerCbQuery().catch(() => {});
+    const { text, extra } = buildProviderPanel();
+    await ctx.editMessageText(text, extra).catch(() => ctx.reply(text, extra));
+  });
+
+  bot.action('provider_set_toing', async (ctx) => {
+    await ctx.answerCbQuery('Toing…').catch(() => {});
+    await setProvider(ctx, 'toing');
+    const { text, extra } = buildProviderPanel();
+    await ctx.editMessageText(text, extra).catch(() => {});
+  });
+
+  bot.action('provider_set_blinkit', async (ctx) => {
+    await ctx.answerCbQuery('Blinkit…').catch(() => {});
+    await setProvider(ctx, 'blinkit');
+    const { text, extra } = buildProviderPanel();
+    await ctx.editMessageText(text, extra).catch(() => {});
+  });
+
   bot.command(['engine', 'factory', 'reg', 'register', 'otp'], async (ctx) => {
     const { text, extra } = buildEnginePanel();
     await ctx.reply(text, extra);
