@@ -208,3 +208,33 @@ test('Migration idempotent hai — dobara boot par data safe', () => {
   assert.equal(after.byService.toing.total, before.byService.toing.total);
   assert.equal(after.byService.blinkit.total, before.byService.blinkit.total);
 });
+
+// ── UI: Blinkit ON ho to panel me Toing ka zikr NAHI ──────────────────────
+// Owner: "jab blinkit toggle on kardu uska data base alag hoga toing se uska
+// koi lena dena nahi ki konsa cooldown hai ... usme likhne ki bhi zarurat nahi
+// ki ye toing me tha"
+//
+// Matlab: cooldown panel + provider panel SIRF active provider dikhate hain.
+// Cross-service comparison line ("Toing: N, Blinkit: M") nahi honi chahiye.
+test('Cooldown panel me doosri service ka counter/compare nahi hota', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../src/bot-ui.js', import.meta.url), 'utf8');
+
+  // Scope switch (service toggle) hata diya gaya
+  assert.equal(/cooldownScope/.test(src), false, 'cooldownScope helper nahi hona chahiye');
+  assert.equal(/cool_scope_/.test(src), false, 'service-switch button nahi hona chahiye');
+
+  // Cooldown breakdown sirf active service ke liye query hoti hai
+  assert.match(src, /getCooldownBreakdown\(Date\.now\(\), \{ service: svc \}\)/,
+    'breakdown active service par scoped hona chahiye');
+
+  // Cross-service lines gone
+  assert.equal(/Cooldown per service/.test(src), false);
+  assert.equal(/dono me same/.test(src), false);
+  assert.equal(/Toing par blocked number Blinkit par fresh/.test(src), false);
+  assert.equal(/Per-service cooldown breakdown/.test(src), false);
+
+  // Har clear action apni active service ka data hi clear karta hai
+  const clears = src.match(/clearCooldownsByStatus\([^)]*\{ service: [^}]*\}/g) || [];
+  assert.ok(clears.length >= 3, `clear calls scoped hone chahiye (mila: ${clears.length})`);
+});

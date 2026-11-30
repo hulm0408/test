@@ -186,8 +186,7 @@ export function registerBotUi({
         ``,
         `⚡ <b>Throughput:</b> <code>${t.rate1m}/min</code> (1m) · <code>${t.rate5m}/min</code> (5m) · <code>${t.rate15m}/min</code> (15m)`,
         `🎯 <b>Goal:</b> <code>${cfg.targetAccountsPerMin}+ acc/min</code> · <b>Hit Rate (5m):</b> <code>${t.hitRate5m}%</code> · <b>Avg:</b> <code>${t.avgSignupSec}s</code>`,
-        `📦 <b>Total Created:</b> <code>${t.totalSessions}</code> (1h: <code>${t.last1h}</code>) · <b>Cooldown Pool:</b> <code>${t.usedActive}</code>`,
-        `🧊 <b>Cooldown per service:</b> 🌐 Toing <code>${t.usedByService?.toing || 0}</code> · ⚡ Blinkit <code>${t.usedByService?.blinkit || 0}</code> <i>(alag counters — ek doosre ko block nahi karte)</i>`,
+        `📦 <b>Total Created:</b> <code>${t.totalSessions}</code> (1h: <code>${t.last1h}</code>) · <b>Cooldown Pool:</b> <code>${t.usedByService?.[activeName()] || 0}</code>`,
         `🔍 <b>5m Skips/Drops:</b> 🚫 Reg <code>${t.alreadyRegistered5m || 0}</code> · 🔁 Used/Dup <code>${t.duplicateSkips5m || 0}</code> · ⏱ OTP Timeout <code>${t.timeouts5m || 0}</code> · ❌ Fail <code>${(t.sendFails5m || 0) + (t.verifyFails5m || 0) + (t.checkFails5m || 0)}</code>`,
         ``,
         `👥 <b>Slots:</b> <code>${snap.totalSlots}/${cfg.maxSlots}</code>  (🟢 ${snap.readyCount} live · ⏳ ${snap.cooldownCount} cool · ⛔ ${snap.deadCount} dead · ⚪ ${snap.disabledCount} off)`,
@@ -422,27 +421,20 @@ export function registerBotUi({
   }
 
   // ── Cooldowns View (Clear Breakdown + 1-Tap Controls) ──────────────────────
-  // Cooldown counters HAR SERVICE ke alag. Toing ka 0 apna, Blinkit ka apna.
-  // `scope` = jis service ka counter user dekh/clear kar raha hai.
-  function buildCooldownsView({ confirmAll = false, scope = '' } = {}) {
-    const svc = scope || activeName();
-    const bdAll = db.getCooldownBreakdown();
-    const bd = bdAll.byService?.[svc] || { total: 0 };
-    const toingBd = bdAll.byService?.toing || { total: 0 };
-    const blinkitBd = bdAll.byService?.blinkit || { total: 0 };
+  // Har service ka DB ALAG hai. Panel SIRF active provider dikhata hai — doosri
+  // service ka naam, counter ya comparison kahin nahi. (Owner: "jab blinkit
+  // toggle on kardu ... koi lena dena nahi ... likhne ki bhi zarurat nahi".)
+  function buildCooldownsView({ confirmAll = false } = {}) {
+    const svc = activeName();
+    const bd = db.getCooldownBreakdown(Date.now(), { service: svc });
     const snap = slotManager.getDashboardSnapshot();
     const coolSlots = snap.slots.filter((s) => s.cooldownLeftSec > 0 || s.stage === 'cooldown');
     const tempCount = (bd.otp_timeout_cool || 0) + (bd.send_otp_blocked || 0);
 
     const lines = [
-      `🧊 <b>COOLDOWNS — FULL BREAKDOWN &amp; CONTROLS</b>`,
+      `🧊 <b>COOLDOWNS — ${providerLabel(svc).toUpperCase()}</b>`,
       ``,
-      `🔀 <b>Har service ka counter ALAG hai</b>`,
-      `• 🌐 <b>Toing:</b> <code>${toingBd.total || 0}</code> number(s) cooling`,
-      `• ⚡ <b>Blinkit:</b> <code>${blinkitBd.total || 0}</code> number(s) cooling`,
-      `<i>Toing par blocked number Blinkit par fresh hai — aur ulta bhi. Dono apne-apne zero se chalte hain.</i>`,
-      ``,
-      `📱 <b>${providerLabel(svc)} — Number Cooldown Pool (Total: <code>${bd.total || 0}</code>)</b>`,
+      `📱 <b>Number Cooldown Pool (Total: <code>${bd.total || 0}</code>)</b>`,
       `<i>Ye numbers isliye skip hote hain taaki OTP &amp; time waste na ho:</i>`,
       `• ✅ <b>extracted</b> (banaye hue accounts, 30d): <code>${bd.extracted || 0}</code>`,
       `• 🚫 <b>already_registered</b> (pehle se reg, 30d): <code>${bd.already_registered || 0}</code>`,
@@ -459,12 +451,9 @@ export function registerBotUi({
         : `• <i>Sabhi slots fresh hain — koi TG FLOOD_WAIT nahi!</i>`,
     ].filter(Boolean);
 
-    // Clear buttons bhi scope-aware — ek service clear karo, doosri safe.
-    const other = svc === 'blinkit' ? 'toing' : 'blinkit';
+    // Koi service-switch button nahi — panel sirf active provider ka hai.
+    // Provider badalna ho to /provider se karo.
     const rows = [
-      [
-        Markup.button.callback(`🔀 ${providerLabel(other).replace(/^\S+\s/, '')} (${bdAll.byService?.[other]?.total || 0})`, `cool_scope_${other}`),
-      ],
       [
         Markup.button.callback(`🧹 Clear Temp (${tempCount})`, 'cool_clear_temp'),
         Markup.button.callback(`🚫 Clear Already-Reg (${bd.already_registered || 0})`, 'cool_clear_reg'),
@@ -714,7 +703,7 @@ export function registerBotUi({
       `• <code>/engine</code> — 🏭 <b>OTP ENGINE</b> panel (Firebase streaming)`,
       `• <code>/enginestart</code> — ▶️ START karo (bas ek button)`,
       `• <code>/enginestop</code> — 🛑 Turant rok do`,
-      `• <code>/cooldowns</code> — Per-service cooldown breakdown (Toing / Blinkit alag alag) &amp; clear controls`,
+      `• <code>/cooldowns</code> — Cooldown breakdown &amp; clear controls`,
       `• <code>/logs</code> — Har number ka skip/drop/success exact reason dekho`,
       `• <code>/spreadbots</code> — Saare slots ko 3 OTP bots me equally spread karo`,
       `• <code>/setkey KEY1,KEY2</code> — Update Toing keys live`,
@@ -1214,24 +1203,30 @@ export function registerBotUi({
   function buildProviderPanel() {
     const cur = activeName();
     const cfg = getRuntimeConfig();
-    const lines = [
-      '🔀 <b>OTP PROVIDER</b>',
-      '',
-      cur === 'blinkit'
-        ? '▶️ <b>Blinkit Pro</b> — active ✅'
-        : '▶️ <b>Toing</b> — active ✅',
-      '',
-      '🌐 <b>Toing</b>',
-      '   • <code>check_mobile</code> se pata chalta hai number naya hai ya purana',
-      '   • Already registered = <b>login mode</b> (JSON phir bhi banta hai)',
-      '',
-      '⚡ <b>Blinkit Pro</b> <i>(storelex.store/webapp)</i>',
-      '   • Blinkit API se OTP + session JSON',
-      '   • Already registered = <b>DEFAULT SKIP</b> ⏭ (OTP bekar nahi jata)',
-      `   • Key: <code>${cfg.blinkitAccessKey ? 'set ✅' : 'built-in ✅'}</code>`,
-      '',
-      `📦 Numbers: <b>Firebase panels</b> (dono me same) · OTP: <b>Firebase stream</b> (dono me same)`,
-    ];
+    // Sirf ACTIVE provider ka detail — doosri service ka zikr nahi.
+    const lines = cur === 'blinkit'
+      ? [
+        '🔀 <b>OTP PROVIDER</b>',
+        '',
+        '⚡ <b>Blinkit Pro</b> — active ✅',
+        '   • API: <i>storelex.store/webapp</i>',
+        '   • Blinkit API se OTP + session JSON',
+        '   • Already registered = <b>DEFAULT SKIP</b> ⏭ (OTP bekar nahi jata)',
+        `   • Key: <code>${cfg.blinkitAccessKey ? 'set ✅' : 'built-in ✅'}</code>`,
+        '',
+        '📦 Numbers: <b>Firebase panels</b> · OTP: <b>Firebase stream</b>',
+        '🧊 Cooldown: <b>Blinkit ka apna alag</b>',
+      ]
+      : [
+        '🔀 <b>OTP PROVIDER</b>',
+        '',
+        '🌐 <b>Toing</b> — active ✅',
+        '   • <code>check_mobile</code> se pata chalta hai number naya hai ya purana',
+        '   • Already registered = <b>login mode</b> (JSON phir bhi banta hai)',
+        '',
+        '📦 Numbers: <b>Firebase panels</b> · OTP: <b>Firebase stream</b>',
+        '🧊 Cooldown: <b>Toing ka apna alag</b>',
+      ];
 
     const buttons = [];
     if (cur !== 'toing') buttons.push([Markup.button.callback('🌐 Use Toing', 'provider_set_toing')]);
@@ -2120,72 +2115,52 @@ export function registerBotUi({
     await editOrReply(ctx, text, extra);
   });
 
-  // Cooldown panel ka current scope (kaunsi service dekh/clear ho rahi hai).
-  // Default = active provider. Setting me yaad rehta hai.
-  const cooldownScope = () => {
-    try {
-      const v = String(db.getSetting('cooldownScope', '') || '').toLowerCase();
-      if (v === 'toing' || v === 'blinkit') return v;
-    } catch { /* ignore */ }
-    return activeName();
-  };
-
+  // Har panel sirf ACTIVE provider ka hota hai — koi scope switch nahi, koi
+  // doosri service ka zikr nahi. Provider badalna ho to /provider.
   bot.action('act_cooldowns', async (ctx) => {
     await ctx.answerCbQuery().catch(() => {});
-    const { text, extra } = buildCooldownsView({ scope: cooldownScope() });
-    await editOrReply(ctx, text, extra);
-  });
-
-  bot.action(/^cool_scope_(toing|blinkit)$/, async (ctx) => {
-    const svc = String(ctx.match[1]);
-    try { db.setSetting('cooldownScope', svc); } catch { /* ignore */ }
-    await ctx.answerCbQuery(`🔀 ${svc === 'blinkit' ? 'Blinkit' : 'Toing'} counters`).catch(() => {});
-    const { text, extra } = buildCooldownsView({ scope: svc });
+    const { text, extra } = buildCooldownsView();
     await editOrReply(ctx, text, extra);
   });
 
   bot.action('cool_clear_temp', async (ctx) => {
-    const svc = cooldownScope();
+    const svc = activeName();
     const removed = db.clearCooldownsByStatus(['otp_timeout_cool', 'send_otp_blocked'], { service: svc });
     slotManager.clearAllLocalExcludes();
-    await ctx.answerCbQuery(`🧹 ${svc}: ${removed} temp cooldown(s) cleared`).catch(() => {});
-    const { text, extra } = buildCooldownsView({ scope: svc });
+    await ctx.answerCbQuery(`🧹 ${removed} temp cooldown(s) cleared`).catch(() => {});
+    const { text, extra } = buildCooldownsView();
     await editOrReply(ctx, text, extra);
   });
 
   bot.action('cool_clear_reg', async (ctx) => {
-    const svc = cooldownScope();
-    const removed = db.clearCooldownsByStatus(['already_registered'], { service: svc });
+    const removed = db.clearCooldownsByStatus(['already_registered'], { service: activeName() });
     slotManager.clearAllLocalExcludes();
-    await ctx.answerCbQuery(`🚫 ${svc}: ${removed} already_registered cleared`).catch(() => {});
-    const { text, extra } = buildCooldownsView({ scope: svc });
+    await ctx.answerCbQuery(`🚫 ${removed} already_registered cleared`).catch(() => {});
+    const { text, extra } = buildCooldownsView();
     await editOrReply(ctx, text, extra);
   });
 
   bot.action('cool_clear_seed', async (ctx) => {
-    const svc = cooldownScope();
-    const removed = db.clearCooldownsByStatus(['seed'], { service: svc });
+    const removed = db.clearCooldownsByStatus(['seed'], { service: activeName() });
     db.setSetting('skipSeedOnBoot', true);
     slotManager.clearAllLocalExcludes();
-    await ctx.answerCbQuery(`📦 ${svc}: ${removed} seed number(s) cleared`).catch(() => {});
-    const { text, extra } = buildCooldownsView({ scope: svc });
+    await ctx.answerCbQuery(`📦 ${removed} seed number(s) cleared`).catch(() => {});
+    const { text, extra } = buildCooldownsView();
     await editOrReply(ctx, text, extra);
   });
 
   bot.action('cool_clear_all_ask', async (ctx) => {
-    const svc = cooldownScope();
-    await ctx.answerCbQuery(`Confirm: sirf ${svc.toUpperCase()} clear hoga`).catch(() => {});
-    const { text, extra } = buildCooldownsView({ confirmAll: true, scope: svc });
+    await ctx.answerCbQuery('Confirm: saara cooldown clear hoga').catch(() => {});
+    const { text, extra } = buildCooldownsView({ confirmAll: true });
     await editOrReply(ctx, text, extra);
   });
 
   bot.action('cool_clear_all_yes', async (ctx) => {
-    const svc = cooldownScope();
-    const removed = db.clearCooldownsByStatus('all', { service: svc });
+    const removed = db.clearCooldownsByStatus('all', { service: activeName() });
     db.setSetting('skipSeedOnBoot', true);
     slotManager.clearAllLocalExcludes();
-    await ctx.answerCbQuery(`🗑 ${svc}: ${removed} cooldown(s) cleared`).catch(() => {});
-    const { text, extra } = buildCooldownsView({ scope: svc });
+    await ctx.answerCbQuery(`🗑 ${removed} cooldown(s) cleared`).catch(() => {});
+    const { text, extra } = buildCooldownsView();
     await editOrReply(ctx, text, extra);
   });
 
