@@ -154,3 +154,76 @@ test('Filename provider ke hisaab se badalta hai', () => {
   assert.equal(engine('blinkit')._providerTag(), 'blinkit');
   assert.equal(engine(undefined)._providerTag(), 'toing');
 });
+
+// ── Session file shape ────────────────────────────────────────────────────
+// Owner ne Blinkit ke liye EXACT shape maanga hai:
+//   { "mobile": "6296591407", "access_token": "v2::bbdfe733-..." }
+// Sirf do keys, aur token ka naam `access_token`.
+
+test('Blinkit session file: bilkul do keys, access_token naam se', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'blinkit-file-'));
+  const db = new ToingDb({ dbPath: path.join(dir, 'db.sqlite'), dataDir: dir, encryptionKey: 'kf' });
+  try {
+    const written = db.commitCompletedSignup({
+      phone: '6296591407',
+      slotId: -1,
+      otpBot: 'otp-engine:signup',
+      isNew: true,
+      exportObj: {
+        provider: 'blinkit',
+        mobile: '6296591407',
+        token: 'v2::bbdfe733-dec2-471f-98a8-d8b4b500f100',
+        sid: 'sid-x',
+        tid: 'tid-x',
+        name: '',
+        customerId: '',
+      },
+      fileName: 'blinkit-6296591407.json',
+    });
+
+    const parsed = JSON.parse(written.rawJson);
+    assert.deepEqual(Object.keys(parsed).sort(), ['access_token', 'mobile'],
+      'file me sirf mobile + access_token hone chahiye');
+    assert.equal(parsed.mobile, '6296591407');
+    assert.equal(parsed.access_token, 'v2::bbdfe733-dec2-471f-98a8-d8b4b500f100');
+    assert.equal(parsed.token, undefined, 'token naam nahi hona chahiye');
+    assert.equal(parsed.sid, undefined, 'sid file me nahi jana chahiye');
+    assert.equal(parsed.tid, undefined);
+    assert.equal(written.fileName, 'blinkit-6296591407.json');
+  } finally {
+    db.close(); fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Toing session file apne purane shape me hi rehti hai', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'toing-file-'));
+  const db = new ToingDb({ dbPath: path.join(dir, 'db.sqlite'), dataDir: dir, encryptionKey: 'kt' });
+  try {
+    const written = db.commitCompletedSignup({
+      phone: '9876543210',
+      exportObj: {
+        mobile: '9876543210', name: 'Test', token: 'tk-toing',
+        sid: 's', tid: 't', deviceId: 'd', customerId: 'c',
+      },
+      fileName: 'toing-9876543210.json',
+    });
+    const parsed = JSON.parse(written.rawJson);
+    // Toing ka importer isi shape ko padhta hai — ise todna nahi.
+    assert.equal(parsed.token, 'tk-toing');
+    assert.equal(parsed.name, 'Test');
+    assert.equal(parsed.access_token, undefined, 'Toing me access_token nahi');
+  } finally {
+    db.close(); fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Blinkit client access_token nikalta hai (kisi bhi key shape se)', async () => {
+  const client = new BlinkitClient({ fetchImpl: async () => ({ ok: true, status: 200, text: async () => '{}' }) });
+  const shape = (raw) => client._shapeExport(raw, '6296591407', {});
+
+  assert.equal(shape({ access_token: 'v2::abc' }).token, 'v2::abc');
+  assert.equal(shape({ accessToken: 'v2::def' }).token, 'v2::def');
+  assert.equal(shape({ token: 'v2::ghi' }).token, 'v2::ghi');
+  assert.equal(shape({ session: { access_token: 'v2::jkl' } }).token, 'v2::jkl');
+  assert.equal(shape({}).token, '');
+});

@@ -811,16 +811,30 @@ export class ToingDb {
     const cleanPhone = normalizePhone10(phone || exportObj?.mobile);
     if (!cleanPhone) throw new Error('commitCompletedSignup requires valid 10-digit phone');
 
+    const provider = String(exportObj?.provider || 'toing').toLowerCase();
     const normalizedExport = {
       mobile: cleanPhone,
       name: String(exportObj?.name || '').trim(),
-      token: String(exportObj?.token || '').trim(),
+      token: String(exportObj?.token || exportObj?.access_token || '').trim(),
       sid: String(exportObj?.sid || '').trim(),
       tid: String(exportObj?.tid || '').trim(),
       deviceId: String(exportObj?.deviceId || '').trim(),
       customerId: String(exportObj?.customerId || '').trim(),
     };
-    const rawJson = JSON.stringify(normalizedExport, null, 2);
+
+    // ── FILE SHAPE provider ke hisaab se ────────────────────────────────
+    // Blinkit ka session file owner ne EXACT ye maanga hai:
+    //   { "mobile": "6296591407", "access_token": "v2::bbdfe733-..." }
+    // Faltu fields (sid/tid/name/empty) nahi — bilkul do keys.
+    // Toing file apne purane shape me hi rehti hai (uska importer wahi padhta hai).
+    const fileJson = provider === 'blinkit'
+      ? {
+        mobile: normalizedExport.mobile,
+        access_token: normalizedExport.token,
+      }
+      : normalizedExport;
+
+    const rawJson = JSON.stringify(fileJson, null, 2);
     const safeFileName = String(fileName || '').trim() || `toing-${cleanPhone}.json`;
     const cooldownUntil = now + Math.max(1, Number(cooldownDays) || 30) * 24 * 60 * 60 * 1000;
     const accountKey = `toing_${cleanPhone}`;
