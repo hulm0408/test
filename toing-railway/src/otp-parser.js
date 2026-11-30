@@ -81,47 +81,153 @@ function parseForwarderDateTime(raw = '') {
   return Number.isFinite(ms) ? ms : 0;
 }
 
-function extractSixDigitCode(text = '') {
+// ── OTP sender pehchaan ────────────────────────────────────────────────────
+// Panel SMS me sender tag hota hai: `[CP-blnkit-S]`, `[AX-blnkit-S]`,
+// `[SWIGGY]`, `[TOING]`. Real duniya me typo bahut aata hai — `blnkit`
+// (i missing) owner ne khud bheja. Isliye exact match nahi, chhoti edit
+// distance par match karte hain, warna wo OTP chup-chaap drop ho jata hai.
+function lettersOnly(value = '') {
+  return String(value || '').toLowerCase().replace(/[^a-z]/g, '');
+}
+
+function editDistance(a = '', b = '') {
+  const s1 = String(a); const s2 = String(b);
+  if (s1 === s2) return 0;
+  const m = s1.length; const n = s2.length;
+  if (!m) return n;
+  if (!n) return m;
+  let prev = Array.from({ length: n + 1 }, (_, i) => i);
+  for (let i = 1; i <= m; i += 1) {
+    const cur = [i];
+    for (let j = 1; j <= n; j += 1) {
+      cur[j] = Math.min(
+        prev[j] + 1,
+        cur[j - 1] + 1,
+        prev[j - 1] + (s1[i - 1] === s2[j - 1] ? 0 : 1),
+      );
+    }
+    prev = cur;
+  }
+  return prev[n];
+}
+
+// Token me se sender brand nikaalo: `CP-blnkit-S` -> 'blnkit'
+function senderTokens(value = '') {
+  return String(value || '')
+    .split(/[^A-Za-z]+/)
+    .map(lettersOnly)
+    .filter((t) => t.length >= 4);
+}
+
+export function isBlinkitSender(value = '') {
+  for (const token of senderTokens(value)) {
+    // b-l-n-k-i-t (6) / b-l-n-k-t (5, do letters chhoot gaye) tak allow
+    if (token.includes('bln') || token.includes('blink')) return true;
+    if (token.length >= 5 && token.length <= 10 && editDistance(token, 'blinkit') <= 2) return true;
+  }
+  return false;
+}
+
+export function isToingSender(value = '') {
+  for (const token of senderTokens(value)) {
+    if (token.includes('toing') || token.includes('swiggy') || token.includes('swgtns')) return true;
+    if (token.length >= 5 && token.length <= 10 && editDistance(token, 'toing') <= 2) return true;
+  }
+  return false;
+}
+
+export function isKnownOtpSender(value = '') {
+  return isToingSender(value) || isBlinkitSender(value);
+}
+
+const isYearLike = (digits = '') => /^(?:19|20)\d{2}$/.test(String(digits));
+
+// Sender ke hisaab se OTP ki length:
+//   Toing / Swiggy -> 6 digit (fixed)
+//   Blinkit        -> 4-6 digit (owner ke real SMS 4 digit ke hain: "OTP: 5363")
+//   unknown        -> 4-8 (sirf keyword ke paas, warna false positive)
+export function extractCodeNearSender(text = '', sender = '') {
   const src = normalizeFancyText(String(text || ''));
-  const m = src.match(/(?:swiggy|swgtns|toing)[\s\S]{0,80}?\b(\d{6})\b/i)
-    || src.match(/\b(\d{6})\b[\s\S]{0,60}?(?:swiggy|swgtns|toing|otp|verification|login)/i);
-  if (m) return m[1];
+  if (!src) return '';
+  const blinkit = isBlinkitSender(sender);
+  const range = blinkit ? '{4,6}' : '{6}';
+  // Grouped digits seedha capture karo. Pehle `(?:\d[\s-]?){n}` se trailing
+  // space bhi capture ho jata tha -> "483920 " ki length 7 -> reject.
+  const re = new RegExp(
+    `(?:otp|passcode|code|pin)\\s*(?:is|:|-|—|=)?\\s*(\\d${range}(?:[\\s-]\\d+)*)`,
+    'i',
+  );
+  const m = src.match(re);
+  if (m) {
+    const digits = String(m[1]).replace(/\D/g, '');
+    const min = blinkit ? 4 : 6;
+    if (digits.length >= min && digits.length <= 6 && !isYearLike(digits)) return digits;
+  }
   return '';
 }
 
-export function extractLooseOtpCode(text = '') {
+function extractSixDigitCode(text = '', sender = '') {
+  const src = normalizeFancyText(String(text || ''));
+  // Sender known hai to uske digit-length par hi match karo (Blinkit = 4 digit).
+  const near = extractCodeNearSender(src, sender);
+  if (near) return near;
+
+  const blinkit = isBlinkitSender(sender);
+  const len = blinkit ? '{4,6}' : '{6}';
+  const m = src.match(new RegExp(`(?:swiggy|swgtns|toing|blinkit|blnkit)[\\s\\S]{0,80}?\\b(\\d${len})\\b`, 'i'))
+    || src.match(new RegExp(`\\b(\\d${len})\\b[\\s\\S]{0,60}?(?:swiggy|swgtns|toing|blinkit|blnkit|otp|verification|login)`, 'i'));
+  if (m && !isYearLike(m[1])) return m[1];
+  return '';
+}
+
+export function extractLooseOtpCode(text = '', { sender = '' } = {}) {
   const src = normalizeFancyText(String(text ?? ''));
   if (!src) return '';
   if (!/(otp|verif|passcode|\bcode\b|\bpin\b|\bsms\b)/i.test(src)) return '';
 
-  const usable = (value = '') => {
+  // Sender ke hisaab se length: Blinkit 4-6, warna 6 (Toing). Ye function
+  // pehle hard-coded 6-digit tha — isliye Blinkit ke 4-digit OTP kabhi
+  // match nahi karte the.
+  const widest = isBlinkitSender(sender) ? { min: 4, max: 6 } : { min: 6, max: 6 };
+  const brand = isBlinkitSender(src) ? { min: 4, max: 6 } : widest;
+  const usable = (value = '', range = brand) => {
     const digits = String(value).replace(/\D/g, '');
-    if (digits.length !== 6) return '';
-    if (/^(19|20)\d{2}/.test(digits)) return '';
+    if (digits.length < range.min || digits.length > range.max) return '';
+    if (/^(19|20)\d{2}$/.test(digits)) return '';
     return digits;
   };
 
-  const labeled = /(?:otp|passcode|\bcode\b|\bpin\b)\s*(?:is|:|-|—|=)?\s*((?:\d[\s\-]?){6})(?!\d)/gi;
+  // 1. "OTP: 5363" / "code is 5363"
+  const labeled = /(?:otp|passcode|\bcode\b|\bpin\b)\s*(?:is|:|-|—|=)?\s*((?:\d[\s\-]?){4,8})(?!\d)/gi;
   let m;
   while ((m = labeled.exec(src))) {
     const digits = usable(m[1]);
     if (digits) return digits;
   }
-  const spaced = /(?<!\d)(\d{3})[\s\-](\d{3})(?!\d)/g;
-  while ((m = spaced.exec(src))) {
-    const digits = usable(`${m[1]}${m[2]}`);
-    if (digits) return digits;
+  // 2. "536 3" / "53-63"
+  for (const range of [{ min: 4, max: 6 }, { min: 6, max: 6 }]) {
+    const spaced = /(?<!\d)(\d{2,3})[\s\-](\d{2,4})(?!\d)/g;
+    while ((m = spaced.exec(src))) {
+      const digits = usable(`${m[1]}${m[2]}`, range);
+      if (digits) return digits;
+    }
   }
-  const leading = /(?<!\d)(\d{6})(?!\d)\s*(?:is\s+)?(?:your\s+)?(?:swiggy|swgtns|toing\s+)?(?:otp|code|pin)/i;
+  // 3. "5363 is your Blinkit OTP"
+  const leading = /(?<!\d)(\d{4,6})(?!\d)\s*(?:is\s+)?(?:your\s+)?(?:swiggy|swgtns|toing|blinkit|blnkit\s+)?(?:otp|code|pin)/i;
   m = src.match(leading);
   if (m) {
     const digits = usable(m[1]);
     if (digits) return digits;
   }
-  const plain = src.match(/(?<!\d)\d{6}(?!\d)/g) || [];
-  for (const value of plain) {
-    const digits = usable(value);
-    if (digits) return digits;
+  // 4. Sirf digits — is case me 4-digit tabhi lo jab sender Blinkit ho,
+  //    warna random "2026" saal OTP ban jayega.
+  for (const range of [{ min: 6, max: 6 }, { min: 4, max: 4 }]) {
+    if (range.min === 4 && !isBlinkitSender(sender) && !isBlinkitSender(src)) continue;
+    const plain = src.match(new RegExp(`(?<!\\d)\\d{${range.min}}(?!\\d)`, 'g')) || [];
+    for (const value of plain) {
+      const digits = usable(value, range);
+      if (digits) return digits;
+    }
   }
   return '';
 }
@@ -143,15 +249,23 @@ export function parseOtpBotText(text = '') {
   const senderMatch = normalized.match(/LAST\s+SMS\s*(?:[:\-]\s*)?[\[({\u003e]\s*([^\]\)}\n\u003c]+)\s*[\])}]/i)
     || normalized.match(/LAST\s+SMS\s*(?:FROM\s*)?[:\-]\s*([A-Za-z0-9][A-Za-z0-9 ._-]{1,79})/i)
     || normalized.match(/(?:^|\n)\s*(?:SENDER|FROM)\s*[:\-]\s*([A-Za-z0-9][A-Za-z0-9 ._-]{1,79})/i)
-    || normalized.match(/[\[({\u003e]\s*([A-Z0-9._-]*(?:SWIGGY|SWI-GY|SWGTNS|TOING)[A-Z0-9._-]*)\s*[\])}]/i);
-  const sender = senderMatch ? cleanSender(senderMatch[1]) : '';
-
-  let code = '';
-  for (const line of normalized.split(/\r?\n/)) {
-    const m = line.match(/\bOTP\b\s*[:\-]?\s*(\d{6})(?!\d)/i);
-    if (m) { code = m[1]; break; }
+    || normalized.match(/[\[({\u003e]\s*([A-Z0-9._-]*(?:SWIGGY|SWI-GY|SWGTNS|TOING|BLINKIT|BLNKIT)[A-Z0-9._-]*)\s*[\])}]/i)
+    // Sender tag strict patterns se chhoot sakta hai (typo, fancy text). Fallback:
+    // jo bhi bracket tag ho, brand-match karo.
+    || normalized.match(/[\[({\u003e]\s*([A-Za-z0-9._-]{2,40})\s*[\])}]/);
+  let sender = senderMatch ? cleanSender(senderMatch[1]) : '';
+  if (!isKnownOtpSender(sender)) {
+    // Bracket tag ka brand guess — `CP-blnkit-S` jaisa typo bhi pakdo
+    for (const m2 of normalized.matchAll(/[\[({\u003e]\s*([A-Za-z0-9._-]{2,40})\s*[\])}]/g)) {
+      if (isKnownOtpSender(m2[1])) { sender = cleanSender(m2[1]); break; }
+    }
   }
-  if (!code) code = extractSixDigitCode(normalized);
+
+  // ⚠️ CODE SENDER SE PEHLE — Blinkit 4-digit OTP bhejta hai ("OTP: 5363"),
+  // Toing 6-digit. Pehle yahan hard-coded \d{6} tha, isliye Blinkit ke saare
+  // OTP chup-chaap drop ho rahe the (bot "unable to process").
+  let code = extractCodeNearSender(normalized, sender);
+  if (!code) code = extractSixDigitCode(normalized, sender);
 
   const rawTime = (normalized.match(/(\d{1,2}[/.\-]\d{1,2}[/.\-]\d{4}\s*\|\s*\d{1,2}:\d{2}\s*(?:AM|PM)?)/i) || [])[1] || '';
   const smsTimeMs = rawTime ? parseForwarderDateTime(rawTime) : 0;
@@ -229,7 +343,8 @@ export function parseTelegramOtpMessage(message = null) {
     const card = parseTelegramNumberCard(text);
     return { ...strict, phone: strict.phone || card?.phone || '', via: 'strict' };
   }
-  const loose = extractLooseOtpCode([text, messageButtonsText(message)].filter(Boolean).join('\n'));
+  const looseSrc = [text, messageButtonsText(message)].filter(Boolean).join('\n');
+  const loose = extractLooseOtpCode(looseSrc, { sender: strict?.sender || '' });
   if (!loose) return null;
   const card = parseTelegramNumberCard(text);
   return {

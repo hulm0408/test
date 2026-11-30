@@ -11,6 +11,7 @@ import {
   messageSignature,
   messageText,
   normalizePhone10,
+  isKnownOtpSender,
   parseTelegramNumberCard,
   parseTelegramOtpMessage,
   selectLatestFreshNumberCard,
@@ -1131,9 +1132,12 @@ export class TelegramSlotClient {
           try {
             const candidates = await this._readOtpCandidatesUnlocked(cleanPhone, { forceFetch: needFallbackFetch });
             const fresh = candidates.filter((c) => candidateIsNew(c, normBaseline));
+            // Brand match tolerant hai: `blnkit` (typo) aur `BLINKIT` dono
+            // known sender hain. Pehle sirf swiggy|toing regex thi, isliye
+            // Blinkit OTP prefer-list me kabhi nahi aata tha.
             const swiggy = fresh.find((c) =>
-              /swiggy|swgtns|toing/i.test(c.parsed.sender || '') ||
-              /swiggy|swgtns|toing/i.test(messageText(c.message) || '')
+              isKnownOtpSender(c.parsed.sender || '') ||
+              isKnownOtpSender(messageText(c.message) || '')
             );
             const chosen = swiggy || ((Date.now() - startedAt) >= acceptAnyAfterMs ? fresh[0] : null);
             if (chosen) {
@@ -1197,9 +1201,12 @@ export class TelegramSlotClient {
           try {
             const finalCandidates = await this._readOtpCandidatesUnlocked(cleanPhone, { forceFetch: true });
             const fresh = finalCandidates.filter((c) => candidateIsNew(c, normBaseline));
+            // Brand match tolerant hai: `blnkit` (typo) aur `BLINKIT` dono
+            // known sender hain. Pehle sirf swiggy|toing regex thi, isliye
+            // Blinkit OTP prefer-list me kabhi nahi aata tha.
             const swiggy = fresh.find((c) =>
-              /swiggy|swgtns|toing/i.test(c.parsed.sender || '') ||
-              /swiggy|swgtns|toing/i.test(messageText(c.message) || '')
+              isKnownOtpSender(c.parsed.sender || '') ||
+              isKnownOtpSender(messageText(c.message) || '')
             );
             const chosen = swiggy || fresh[0] || null;
             if (chosen) {
