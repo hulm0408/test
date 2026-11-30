@@ -97,6 +97,14 @@ export class OtpEngine {
     this.lastError = '';
   }
 
+  // Provider ka short tag — filename aur delivery ke liye.
+  _providerTag() {
+    try {
+      return String(this.getRuntimeConfig?.().otpProvider || 'toing').toLowerCase() === 'blinkit'
+        ? 'blinkit' : 'toing';
+    } catch { return 'toing'; }
+  }
+
   _aborted() {
     return this._shouldAbort ? Boolean(this._shouldAbort()) : false;
   }
@@ -434,6 +442,14 @@ export class OtpEngine {
           this._setStage(phone, E_STAGE.WAITING_OTP, 'waiting', mode);
         }
 
+        // Provider ka session state — Blinkit/Zepto family verify + export
+        // me sid/tid/deviceId chahiye. Toing blank ignore karta hai.
+        const otpState = {
+          sid: String(sendRes?.sid || ''),
+          tid: String(sendRes?.tid || ''),
+          deviceId: String(sendRes?.deviceId || ''),
+        };
+
         // 5. OTP ka intezaar — PUSH se aayega, polling nahi
         const otp = await waitPromise;
         if (!otp?.ok) {
@@ -450,8 +466,15 @@ export class OtpEngine {
         // 6. verify
         this._setStage(phone, E_STAGE.VERIFYING, `otp ${otp.code}`, mode);
         const isNew = mode !== 'login';
+        // ⚡ sid/tid/deviceId zaroori hain — Blinkit/Zepto family verify
+        // inhe maangti hai. Toing inhe ignore karta hai agar na mile.
         const ver = await this.toingClient.verifyOtp({
-          mobile: phone, otp: otp.code, isNew,
+          mobile: phone,
+          otp: otp.code,
+          isNew,
+          sid: otpState.sid,
+          tid: otpState.tid,
+          deviceId: otpState.deviceId,
         }, { shouldAbort: () => !this._running() }).catch((err) => ({ ok: false, reason: String(err?.message || err) }));
 
         if (!ver?.ok) {
@@ -464,6 +487,7 @@ export class OtpEngine {
         // 7. export
         this._setStage(phone, E_STAGE.EXPORTING, '', mode);
         const exp = await this.toingClient.exportAccount(phone, {
+          otpState,
           shouldAbort: () => !this._running(),
         }).catch((err) => ({ ok: false, reason: String(err?.message || err) }));
 
@@ -479,14 +503,15 @@ export class OtpEngine {
           otpBot: `otp-engine:${mode}`,
           isNew,
           exportObj: exp.exportObj,
-          fileName: `toing-${phone}.json`,
+          // File ka naam provider se — Blinkit se bana JSON blinkit-*.json
+          fileName: `${this._providerTag()}-${phone}.json`,
           deliveryChatId: cfg2.deliveryChatId || cfg2.primaryOwnerId || '',
         });
 
         this.stats.exported += 1;
         this._setStage(phone, E_STAGE.DONE, `${mode}`);
         this._log('info', `✅ JSON ${phone} (${mode}) — total ${this.stats.exported}`);
-        try { this.onSession?.({ phone, mode, fileName: `toing-${phone}.json` }); } catch { /* ignore */ }
+        try { this.onSession?.({ phone, mode, fileName: `${this._providerTag()}-${phone}.json` }); } catch { /* ignore */ }
 
         this._drop(phone);
       } catch (err) {

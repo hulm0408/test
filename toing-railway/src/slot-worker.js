@@ -101,6 +101,14 @@ export class SlotWorker {
     }
   }
 
+  // Provider tag — config se (runtime switch par badal jata hai).
+  _providerTag() {
+    try {
+      return String(this.getRuntimeConfig?.().otpProvider || 'toing').toLowerCase() === 'blinkit'
+        ? 'blinkit' : 'toing';
+    } catch { return 'toing'; }
+  }
+
   _setStage(stage, phone = undefined) {
     this.stage = stage;
     this.stageStartedAt = Date.now();
@@ -628,6 +636,33 @@ export class SlotWorker {
       if (sendRes.aborted || this._isAborted()) return;
 
       if (!sendRes.ok) {
+        // ⚡ PROVIDER SKIP — jo provider khud kehta hai "is number par OTP
+        // mat bhejo" (Blinkit: already registered). Toing me ye `skip` nahi
+        // aata, wahan already-registered login mode me jata hai. Isliye ye
+        // check `skipRegistered` setting se independent hai.
+        if (sendRes.skip === true) {
+          const skippedPhone = lockedPhone;
+          this.consecutivePoolSkips += 1;
+          this.db.markNumberUsed(skippedPhone, {
+            status: 'already_registered',
+            slotId: this.account.id,
+            cooldownDays: cfg.usedCooldownDays,
+            source: 'provider_skip',
+          });
+          lockedPhone = ''; // claim already released inside markNumberUsed TX
+          this.db.recordMetric(this.account.id, 'already_registered_skip', Date.now() - cycleStart);
+          this._logNumberEvent({
+            phone: skippedPhone,
+            outcome: 'skip',
+            reason: 'already_registered',
+            detail: sendRes.reason || 'Already Registered — provider ne skip bola (OTP nahi bheja)',
+            durationMs: Date.now() - cycleStart,
+          });
+          this._rotateBotIfPoolExhausted(cfg, 'provider_skip');
+          this._lastCycleWasFastSkip = true;
+          return;
+        }
+
         if (skipRegistered && sendRes.alreadyRegistered) {
           const skippedPhone = lockedPhone;
           this.consecutivePoolSkips += 1;
@@ -867,7 +902,8 @@ export class SlotWorker {
         otpBot: this.otpBotProfile,
         isNew,
         exportObj: exportRes.exportObj,
-        fileName: `toing-${lockedPhone}.json`,
+        // Filename provider se — Blinkit bana to blinkit-*.json
+        fileName: `${this._providerTag()}-${lockedPhone}.json`,
         deliveryChatId: cfg.deliveryChatId || cfg.primaryOwnerId,
         cooldownDays: cfg.usedCooldownDays,
         durationMs,
