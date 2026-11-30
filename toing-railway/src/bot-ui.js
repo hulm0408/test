@@ -167,7 +167,7 @@ export function registerBotUi({
         `🔥 <b>TOING PRO — FIREBASE FRESH-ONLY</b>  [${rateStatus}]`,
         ``,
         `⚡ <b>Throughput:</b> <code>${t.rate1m}/min</code> (1m) · <code>${t.rate5m}/min</code> (5m) · <code>${t.rate15m}/min</code> (15m)`,
-        `📦 <b>Total Created:</b> <code>${t.totalSessions}</code> (1h: <code>${t.last1h}</code> · run: <code>${fbSnap.createdInRun}</code>) · <b>Cooldown:</b> <code>${t.usedActive}</code>`,
+        `📦 <b>Total Created:</b> <code>${t.totalSessions}</code> (1h: <code>${t.last1h}</code> · run: <code>${fbSnap.createdInRun}</code>) · <b>Cooldown:</b> <code>${t.usedByService?.[activeName()] ?? 0}</code>`,
         `🚫 <b>Already-Registered Auto-Skip:</b> <b>ON ✅</b> (run skipped: <code>${fbSnap.skippedRegisteredInRun}</code> · 5m: <code>${t.alreadyRegistered5m || 0}</code>)`,
         `🔍 <b>5m Drops:</b> ⏱ OTP Timeout <code>${t.timeouts5m || 0}</code> · ❌ Fail <code>${(t.sendFails5m || 0) + (t.verifyFails5m || 0) + (t.checkFails5m || 0)}</code>`,
         ``,
@@ -1108,6 +1108,7 @@ export function registerBotUi({
       slotClient: client,
       logger: console,
       shouldAbort: () => !harvestState.running,
+      service: activeName(),
     });
     harvestState.harvester = harvester;
 
@@ -1150,7 +1151,7 @@ export function registerBotUi({
       await ctx.reply('⏳ Ek process pehle se chal raha hai — pehle use khatam hone do.');
       return;
     }
-    const pool = db.listHarvestedPool({ limit: limit > 0 ? limit : 1 });
+    const pool = db.listHarvestedPool({ limit: limit > 0 ? limit : 1, service: activeName() });
     if (!pool.length) {
       await ctx.reply('📭 Pool khali hai — pehle 🚀 Start Harvest karo (ya cooldown clear karo taaki numbers wapas pool me aayein).');
       return;
@@ -1172,6 +1173,7 @@ export function registerBotUi({
       logger: console,
       otpTimeoutMs: Number(getRuntimeConfig().harvestOtpTimeoutMs) || 15_000,
       shouldAbort: () => !harvestState.running,
+      service: activeName(),
     });
     harvestState.otpRunner = runner;
     try {

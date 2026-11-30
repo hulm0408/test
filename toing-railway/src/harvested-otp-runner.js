@@ -45,6 +45,7 @@ export class HarvestedOtpRunner {
     stepWaitMs = 1_500,
     settleMs = 1_200,
     shouldAbort = null,
+    service = 'toing',
   } = {}) {
     this.db = db;
     this.slotClient = slotClient;
@@ -53,6 +54,7 @@ export class HarvestedOtpRunner {
     this.stepWaitMs = Math.max(300, Number(stepWaitMs) || 1_500);
     this.settleMs = Math.max(200, Number(settleMs) || 1_200);
     this._shouldAbort = shouldAbort;
+    this.service = String(service || 'toing').toLowerCase() === 'blinkit' ? 'blinkit' : 'toing';
     this.abortRequested = false;
     this.stats = { tried: 0, succeeded: 0, timedOut: 0, failed: 0, skipped: 0 };
   }
@@ -215,6 +217,7 @@ export class HarvestedOtpRunner {
     const pool = this.db.listHarvestedPool({
       limit: limit > 0 ? limit : 10_000,
       includeFailed,
+      service: this.service,
     });
     const results = [];
     for (const row of pool) {

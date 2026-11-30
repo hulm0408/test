@@ -1861,7 +1861,8 @@ export class ToingDb {
   // Harvest ke waqt hi cooldown check hota hai: jo number pehle se used/block
   // hai wo `status = 'cooldown_skip'` ke saath save hota hai (record rehta hai
   // lekin OTP lane use nahi karti), baaki `pool` me jaate hain.
-  saveHarvestedNumbers(numbers = [], { sourceLabel = '', now = Date.now() } = {}) {
+  saveHarvestedNumbers(numbers = [], { sourceLabel = '', now = Date.now(), service = 'toing' } = {}) {
+    const svc = normalizeService(service);
     const list = [];
     const seen = new Set();
     for (const raw of numbers || []) {
@@ -1887,7 +1888,7 @@ export class ToingDb {
           harvested_at = excluded.harvested_at
       `);
       for (const phone of list) {
-        const blocked = this.isPhoneBlocked(phone, now, { ignoreAlreadyRegistered: false });
+        const blocked = this.isPhoneBlocked(phone, now, { ignoreAlreadyRegistered: false, service: svc });
         const status = blocked ? 'cooldown_skip' : 'pool';
         if (blocked) filtered += 1; else kept += 1;
         ins.run(phone, String(sourceLabel || ''), status, 0, now);
@@ -1899,7 +1900,8 @@ export class ToingDb {
   }
 
   // Harvest ke abhi tak try na hue (ya retry-able) numbers — OTP lane inhe leti hai.
-  listHarvestedPool({ limit = 50, now = Date.now(), includeFailed = false } = {}) {
+  listHarvestedPool({ limit = 50, now = Date.now(), includeFailed = false, service = 'toing' } = {}) {
+    const svc = normalizeService(service);
     const statuses = includeFailed ? ['pool', 'otp_fail'] : ['pool'];
     const ph = statuses.map(() => '?').join(', ');
     const rows = this.db.prepare(`
@@ -1911,7 +1913,7 @@ export class ToingDb {
     `).all(...statuses, Math.max(1, Number(limit) || 50));
     return rows
       .map((r) => ({ phone: String(r.phone), status: String(r.status) }))
-      .filter((r) => !this.isPhoneBlocked(r.phone, now, { ignoreAlreadyRegistered: false }));
+      .filter((r) => !this.isPhoneBlocked(r.phone, now, { ignoreAlreadyRegistered: false, service: svc }));
   }
 
   markHarvestedResult(phone, { status = 'otp_fail', error = '', now = Date.now() } = {}) {

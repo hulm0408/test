@@ -116,11 +116,27 @@ function isExtractedLedgerStatus(status) {
   return /^(success|extracted|sent)$/i.test(String(status || '').trim());
 }
 
-function savedSessionTimestampsByPhone(db) {
+function normalizeLedgerService(service = '') {
+  const s = String(service || '').trim().toLowerCase();
+  if (s === 'blinkit' || s === 'blinkit_pro') return 'blinkit';
+  return 'default';
+}
+
+function isBlinkitSessionEntry(value, phone, db) {
+  if (!value || typeof value !== 'object') return false;
+  if (String(value.source || '').toLowerCase() === 'blinkit-pro-web') return true;
+  if (/^blinkit\b/i.test(String(value.name || value.account || '').trim())) return true;
+  if (phone && db?.premiumFlow?.used?.[phone]?.kind === 'blinkit_pro') return true;
+  return false;
+}
+
+function savedSessionTimestampsByPhone(db, service = 'default') {
+  const svc = normalizeLedgerService(service);
   const out = new Map();
   const add = (rawPhone, value) => {
     const phone = normalizeIndianMobileNumber(rawPhone);
     if (!phone || !value || typeof value !== 'object') return;
+    if (svc === 'blinkit' && !isBlinkitSessionEntry(value, phone, db)) return;
     const ts = timestampMs(value.savedAt || value.updatedAt || value.createdAt || value.at || '');
     if (ts && ts > (out.get(phone) || 0)) out.set(phone, ts);
   };
@@ -179,13 +195,18 @@ function extractedCooldownFromMaps(phone, { now = Date.now(), used = {}, savedSe
 }
 
 function premiumSelectionMaps(opts = {}) {
+  const svc = normalizeLedgerService(opts.service);
   let used = opts.ledger || null;
   let savedSessions = opts.savedSessions || null;
   if (!used || !savedSessions) {
     try {
       const db = opts.db || getDb();
-      if (!used) used = db?.premiumFlow?.used || {};
-      if (!savedSessions) savedSessions = savedSessionTimestampsByPhone(db);
+      if (!used) {
+        used = svc === 'blinkit'
+          ? (db?.premiumFlow?.usedByService?.blinkit || {})
+          : (db?.premiumFlow?.used || {});
+      }
+      if (!savedSessions) savedSessions = savedSessionTimestampsByPhone(db, svc);
     } catch {
       if (!used) used = {};
       if (!savedSessions) savedSessions = new Map();
@@ -228,7 +249,14 @@ export function markLedger(phone, status, extra = {}) {
     const at = new Date().toISOString();
     const record = { status, at, ...extra };
     if (isExtractedLedgerStatus(status) && !record.extractedAt) record.extractedAt = at;
-    db.premiumFlow.used[phone] = record;
+    const svc = normalizeLedgerService(extra?.service || (extra?.kind === 'blinkit_pro' ? 'blinkit' : ''));
+    if (svc === 'blinkit') {
+      if (!db.premiumFlow.usedByService) db.premiumFlow.usedByService = {};
+      if (!db.premiumFlow.usedByService.blinkit) db.premiumFlow.usedByService.blinkit = {};
+      db.premiumFlow.usedByService.blinkit[phone] = record;
+    } else {
+      db.premiumFlow.used[phone] = record;
+    }
     saveDb(db);
     // Ledger ko bhi cloud vault snapshot ke saath bhej do. Warna account
     // to restart ke baad wapas aa jata tha, magar "ye number nikal chuka

@@ -195,9 +195,9 @@ export async function processSingleNumberViaBlinkitPro({
 
   if (aborted()) return abortResult('init');
 
-  // Cooldown check — number dobara turant na uthaya jaye
+  // Cooldown check — sirf Blinkit ke apni registration/cooldown history dekho (Toing se alag)
   if (markUsed) {
-    const cooldown = getExtractedNumberCooldown(phone);
+    const cooldown = getExtractedNumberCooldown(phone, { service: 'blinkit' });
     if (cooldown.blocked) {
       const until = cooldown.cooldownUntilMs
         ? new Date(cooldown.cooldownUntilMs).toISOString()
@@ -466,7 +466,7 @@ export async function processSingleNumberViaBlinkitPro({
   }
 
   if (markUsed) {
-    markLedger(phone, 'success', { accountKey: imported.key, kind: 'blinkit_pro' });
+    markLedger(phone, 'success', { accountKey: imported.key, kind: 'blinkit_pro', service: 'blinkit' });
     await markPoolStatus(entry, 'used');
   }
 

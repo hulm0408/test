@@ -2174,7 +2174,7 @@ export async function startAutopilot(opts = {}) {
         ) { hotQueue.splice(i, 1); continue; }
         // Sirf "ledger me entry hai" kafi nahi: success 7 din baad eligible
         // hai, aur 7 din ke andar saved-session fallback bhi block karta hai.
-        if (isPhoneBlockedByPremiumLedger(entry.phone)) { hotQueue.splice(i, 1); continue; }
+        if (isPhoneBlockedByPremiumLedger(entry.phone, { service: blinkitProMode ? 'blinkit' : '' })) { hotQueue.splice(i, 1); continue; }
         hotQueue.splice(i, 1);
         state.scanFresh = hotQueue.length;
         return h;
@@ -2765,7 +2765,7 @@ export async function startAutopilot(opts = {}) {
             && !extractedThisRun.has(phone)
             && !phoneConsumedThisRun(phone)
             && !staleThisRun.has(phone)
-            && !isPhoneBlockedByPremiumLedger(phone)
+            && !isPhoneBlockedByPremiumLedger(phone, { service: blinkitProMode ? 'blinkit' : '' })
           );
           if (!ok) {
             if (phone) {
