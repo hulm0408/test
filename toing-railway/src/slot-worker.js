@@ -441,6 +441,8 @@ export class SlotWorker {
       const lockRes = this.db.tryClaimPhone(phone, this.account.id, {
         ttlMs: cfg.claimLockTtlMs,
         ignoreAlreadyRegistered,
+        // Per-service cooldown: Toing ka block Blinkit ko nahi roktA, ulta bhi.
+        service: this._providerTag(),
       });
       if (lockRes.ok) {
         this._rememberExclude(phone);
@@ -589,6 +591,7 @@ export class SlotWorker {
             slotId: this.account.id,
             cooldownDays: cfg.usedCooldownDays,
             source: 'toing_check',
+            service: this._providerTag(),
           });
           lockedPhone = ''; // claim already released inside markNumberUsed TX
           this.db.recordMetric(this.account.id, 'already_registered_skip', Date.now() - cycleStart);
@@ -648,6 +651,7 @@ export class SlotWorker {
             slotId: this.account.id,
             cooldownDays: cfg.usedCooldownDays,
             source: 'provider_skip',
+            service: this._providerTag(),
           });
           lockedPhone = ''; // claim already released inside markNumberUsed TX
           this.db.recordMetric(this.account.id, 'already_registered_skip', Date.now() - cycleStart);
@@ -671,6 +675,7 @@ export class SlotWorker {
             slotId: this.account.id,
             cooldownDays: cfg.usedCooldownDays,
             source: 'toing_send_otp',
+            service: this._providerTag(),
           });
           lockedPhone = '';
           this.db.recordMetric(this.account.id, 'already_registered_skip', Date.now() - cycleStart);
@@ -696,6 +701,7 @@ export class SlotWorker {
             slotId: this.account.id,
             cooldownMs: coolDays * 24 * 60 * 60 * 1000,
             source: 'swiggy_suspended',
+            service: this._providerTag(),
           });
           lockedPhone = ''; // already released inside markNumberUsed TX
           this.db.recordMetric(this.account.id, 'send_otp_fail', Date.now() - cycleStart);
@@ -722,6 +728,7 @@ export class SlotWorker {
             slotId: this.account.id,
             cooldownMs: sendRes.retryCooldownMs,
             source: 'swiggy_block',
+            service: this._providerTag(),
           });
           lockedPhone = ''; // already released inside markNumberUsed TX
           this.db.incrementAccountAttempt(this.account.id, { failed: true });
@@ -783,6 +790,7 @@ export class SlotWorker {
               slotId: this.account.id,
               cooldownMs: coolMin * 60_000,
               source: 'otp_timeout',
+            service: this._providerTag(),
             });
             lockedPhone = '';
           }
@@ -825,6 +833,7 @@ export class SlotWorker {
               slotId: this.account.id,
               cooldownMs: coolMin * 60_000,
               source: 'otp_timeout',
+            service: this._providerTag(),
             });
             lockedPhone = '';
           }
