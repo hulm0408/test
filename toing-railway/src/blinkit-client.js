@@ -332,12 +332,30 @@ export class BlinkitClient {
     };
   }
 
+  // Blinkit session ka asli token `access_token` me aata hai
+  // (owner ne confirm kiya: "v2::bbdfe733-..." shape). Baaki keys fallback
+  // hain — API ne kabhi `token`/`user_token` bola to wahan se bhi le lenge,
+  // par file me sirf `access_token` hi jayega.
+  _extractAccessToken(raw, otpState = {}) {
+    const pick = [
+      raw.access_token, raw.accessToken, raw.token, raw.user_token,
+      raw.userToken, raw.auth_token, raw.session_token,
+      raw.session?.access_token, raw.session?.token,
+      otpState.accessToken, otpState.token,
+    ];
+    for (const v of pick) {
+      const t = String(v ?? '').trim();
+      if (t) return t;
+    }
+    return '';
+  }
+
   _shapeExport(raw, phone, otpState = {}) {
     return {
       provider: 'blinkit',
       mobile: normPhone(raw.mobile || raw.phone || phone),
       name: String(raw.name || raw.customer_name || raw.userName || '').trim(),
-      token: String(raw.token || raw.user_token || raw.access_token || '').trim(),
+      token: this._extractAccessToken(raw, otpState),
       sid: String(raw.sid || raw.session_id || otpState.sid || '').trim(),
       tid: String(raw.tid || raw.transaction_id || otpState.tid || '').trim(),
       deviceId: String(raw.deviceId || raw.device_id || otpState.deviceId || '').trim(),
