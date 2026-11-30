@@ -104,3 +104,36 @@ test('Toing: purana behaviour intact — bypass milta hai', () => {
   assert.equal(ignoreRegisteredFor({ skipRegistered: false, provider: 'toing' }), true);
   assert.equal(ignoreRegisteredFor({ skipRegistered: true, provider: 'toing' }), false);
 });
+
+// ── Cooldown fairness: "abhi to start hi kiya tha, phir bhi 10m cool" ─────
+// Prod log (run ke pehle 40 second me hi):
+//   [Slot #14] ❌ DROP 8001160521 | otp_timeout | 2.7s (0 refreshes, 10m cool)
+//   [Slot #14] ❌ DROP 9508107350 | otp_timeout | 4.5s (0 refreshes, 10m cool)
+//   [Slot #13] ❌ DROP 7992151507 | otp_timeout | 2.6s (0 refreshes, 10m cool)
+//
+// 0 refreshes = humne OTP bot se poochha hi nahi. Number ko blame karna galat.
+function cooldownDecision({ ok, code, provider, refreshAttempts }) {
+  // slot-worker.js ka wahi logic
+  const gotCode = Boolean(ok && code);
+  const valid = ok && isValidOtpCode(code, provider);
+  if (valid) return 'accepted';
+  const numberAtFault = !gotCode && refreshAttempts > 0;
+  return numberAtFault ? 'cool' : 'fresh';
+}
+
+test('OTP mila par invalid -> number cooldown me NAHI (hamari galti)', () => {
+  assert.equal(cooldownDecision({ ok: true, code: '5363', provider: 'toing', refreshAttempts: 0 }), 'fresh');
+  assert.equal(cooldownDecision({ ok: true, code: '123', provider: 'blinkit', refreshAttempts: 2 }), 'fresh');
+});
+
+test('0 refreshes ka timeout -> number FRESH rehta hai (retry hoga)', () => {
+  assert.equal(cooldownDecision({ ok: false, code: '', provider: 'blinkit', refreshAttempts: 0 }), 'fresh');
+});
+
+test('Sach me 30s refresh karke kuch nahi mila -> tabhi cooldown', () => {
+  assert.equal(cooldownDecision({ ok: false, code: '', provider: 'blinkit', refreshAttempts: 13 }), 'cool');
+});
+
+test('Valid 4-digit Blinkit OTP accept hota hai (cooldown nahi)', () => {
+  assert.equal(cooldownDecision({ ok: true, code: '5363', provider: 'blinkit', refreshAttempts: 3 }), 'accepted');
+});
