@@ -100,8 +100,9 @@ export class OtpEngine {
   // Provider ka short tag — filename aur delivery ke liye.
   _providerTag() {
     try {
-      return String(this.getRuntimeConfig?.().otpProvider || 'toing').toLowerCase() === 'blinkit'
-        ? 'blinkit' : 'toing';
+      const p = String(this.getRuntimeConfig?.().otpProvider || 'toing').toLowerCase();
+      if (p === 'blinkit' || p === 'flipkart') return p;
+      return 'toing';
     } catch { return 'toing'; }
   }
 

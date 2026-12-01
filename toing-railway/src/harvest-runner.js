@@ -89,7 +89,8 @@ export class ActiveNumbersHarvester {
     this.maxPages = Math.max(1, Number(maxPages) || 5000);
     this.settleMs = Math.max(200, Number(settleMs) || 1_200);
     this._shouldAbort = shouldAbort;
-    this.service = String(service || 'toing').toLowerCase() === 'blinkit' ? 'blinkit' : 'toing';
+    const svc = String(service || 'toing').toLowerCase();
+    this.service = (svc === 'blinkit' || svc === 'flipkart') ? svc : 'toing';
     this.abortRequested = false;
     this.lastSeenButtons = [];
     this.progress = { running: false, page: 0, totalPages: 0, fetched: 0, kept: 0, filtered: 0, done: false, error: '' };

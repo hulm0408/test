@@ -100,6 +100,11 @@ export function loadConfig(env = process.env) {
     otpProvider: String(env.OTP_PROVIDER || 'toing').toLowerCase(),
     blinkitBaseUrl: env.BLINKIT_PRO_BASE_URL || 'https://storelex.store/webapp',
     blinkitAccessKey: env.BLINKIT_ACCESS_KEY || '',
+    flipkartProxies: parseCsvList(
+      env.FLIPKART_PROXY_URLS
+      || 'http://res-in-sid-qopmefn2:pgw-968e1db878249b7d70e51b0a1b8279758a0a5f6a3c19ac18@gw.proxyrise.com:443,http://res-in-sid-gglctakl:pgw-19087149893126234005cdf77659bd447fde4fcd7714bd30@gw.proxyrise.com:443'
+    ),
+    flipkartConcurrency: envInt(env, 'FLIPKART_CONCURRENCY', 16, 1, 64),
     firebaseConcurrency: envInt(env, 'FIREBASE_CONCURRENCY', 12, 1, 30),
     firebaseOtpTimeoutMs: envInt(env, 'FIREBASE_OTP_TIMEOUT_MS', 60_000, 15_000, 180_000),
     // ── BLITZ engine (batch OTP waiting) ──────────────────────────────────

@@ -6,6 +6,11 @@ FROM node:22-bookworm-slim
 ENV NODE_ENV=production \
     DATA_DIR=/data
 
+RUN set -eux; \
+    apt-get -o Acquire::Retries=3 update; \
+    apt-get install -y --no-install-recommends python3 python3-httpx; \
+    rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
 COPY package.json package-lock.json* ./
@@ -20,8 +25,10 @@ COPY . .
 # Verify built-in node:sqlite + ESM syntax of all source files at build time
 RUN node --no-warnings=ExperimentalWarning --input-type=module -e \
     "import { DatabaseSync } from 'node:sqlite'; const d = new DatabaseSync(':memory:'); d.close(); console.log('node:sqlite OK');" \
+    && python3 -c "import httpx; print('python3 httpx OK')" \
+    && python3 -m py_compile src/flipkart_engine.py \
     && for f in src/*.js; do node --check "$f" || exit 1; done \
-    && echo "All src/*.js syntax OK"
+    && echo "All src/*.js & flipkart_engine.py OK"
 
 RUN mkdir -p /data /data/sessions
 

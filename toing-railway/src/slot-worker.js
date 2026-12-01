@@ -105,8 +105,9 @@ export class SlotWorker {
   // Provider tag — config se (runtime switch par badal jata hai).
   _providerTag() {
     try {
-      return String(this.getRuntimeConfig?.().otpProvider || 'toing').toLowerCase() === 'blinkit'
-        ? 'blinkit' : 'toing';
+      const p = String(this.getRuntimeConfig?.().otpProvider || 'toing').toLowerCase();
+      if (p === 'blinkit' || p === 'flipkart') return p;
+      return 'toing';
     } catch { return 'toing'; }
   }
 

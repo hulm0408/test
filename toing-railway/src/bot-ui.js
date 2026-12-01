@@ -51,7 +51,11 @@ export function registerBotUi({
       return String(getRuntimeConfig().otpProvider || 'toing').toLowerCase();
     } catch { return 'toing'; }
   };
-  const providerLabel = (name = activeName()) => (name === 'blinkit' ? '⚡ Blinkit Pro' : '🌐 Toing');
+  const providerLabel = (name = activeName()) => {
+    if (name === 'blinkit') return '⚡ Blinkit Pro';
+    if (name === 'flipkart') return '🛒 Flipkart';
+    return '🌐 Toing';
+  };
 
   // Key mask — poora key kabhi chat me wapas nahi.
   const maskKey = (k = '') => {
@@ -1306,20 +1310,33 @@ export function registerBotUi({
         '📦 Numbers: <b>Firebase panels</b> · OTP: <b>Firebase stream</b>',
         '🧊 Cooldown: <b>Blinkit ka apna alag</b>',
       ]
-      : [
-        '🔀 <b>OTP PROVIDER</b>',
-        '',
-        '🌐 <b>Toing</b> — active ✅',
-        '   • <code>check_mobile</code> se pata chalta hai number naya hai ya purana',
-        '   • Already registered = <b>login mode</b> (JSON phir bhi banta hai)',
-        '',
-        '📦 Numbers: <b>Firebase panels</b> · OTP: <b>Firebase stream</b>',
-        '🧊 Cooldown: <b>Toing ka apna alag</b>',
-      ];
+      : cur === 'flipkart'
+        ? [
+          '🔀 <b>OTP PROVIDER</b>',
+          '',
+          '🛒 <b>Flipkart (Python Fast Engine)</b> — active ✅',
+          '   • <code>6/user/signup/status</code> se turant check (OTP se pehle)',
+          '   • Fast Python asyncio + httpx worker + IN Residential Proxies',
+          `   • Proxies: <code>${(cfg.flipkartProxies || []).length}</code> configured`,
+          '',
+          '📦 Numbers: <b>Firebase / Telegram slots</b> · OTP: <b>Stream</b>',
+          '🧊 Cooldown: <b>Flipkart ka apna alag</b>',
+        ]
+        : [
+          '🔀 <b>OTP PROVIDER</b>',
+          '',
+          '🌐 <b>Toing</b> — active ✅',
+          '   • <code>check_mobile</code> se pata chalta hai number naya hai ya purana',
+          '   • Already registered = <b>login mode</b> (JSON phir bhi banta hai)',
+          '',
+          '📦 Numbers: <b>Firebase panels</b> · OTP: <b>Firebase stream</b>',
+          '🧊 Cooldown: <b>Toing ka apna alag</b>',
+        ];
 
     const buttons = [];
     if (cur !== 'toing') buttons.push([Markup.button.callback('🌐 Use Toing', 'provider_set_toing')]);
     if (cur !== 'blinkit') buttons.push([Markup.button.callback('⚡ Use Blinkit Pro', 'provider_set_blinkit')]);
+    if (cur !== 'flipkart') buttons.push([Markup.button.callback('🛒 Use Flipkart (Python)', 'provider_set_flipkart')]);
     buttons.push([Markup.button.callback('🔄 Refresh', 'provider_panel')]);
     buttons.push([Markup.button.callback('🏠 Dashboard', 'act_dash')]);
 
@@ -1367,10 +1384,14 @@ export function registerBotUi({
       '',
       target === 'blinkit'
         ? '⚡ Ab Blinkit IDs banengi.'
-        : '🌐 Ab Toing se JSON banenge.',
+        : target === 'flipkart'
+          ? '🛒 Ab Flipkart (Fast Python) IDs banengi.'
+          : '🌐 Ab Toing se JSON banenge.',
       target === 'blinkit'
         ? '⏭ Already registered number <b>default skip</b> hoga (OTP nahi bhejega).'
-        : '🔑 Already registered number login mode me chalega.',
+        : target === 'flipkart'
+          ? '🔍 Pre-check se fresh aur registered dono handle honge (cooldown alag).'
+          : '🔑 Already registered number login mode me chalega.',
       '',
       '📊 <code>/engine</code> — dono pipelines live',
     ].join('\n'), { parse_mode: 'HTML' }).catch(() => {});
@@ -1392,7 +1413,8 @@ export function registerBotUi({
   // Panel edit fail ho (purana message delete ho gaya / 48h limit) to naya reply —
   // warna user ko lagta hai click ne kuch kiya hi nahi.
   async function applyProvider(ctx, target) {
-    await ctx.answerCbQuery(target === 'blinkit' ? '⚡ Blinkit' : '🌐 Toing').catch(() => {});
+    const toastLabel = target === 'blinkit' ? '⚡ Blinkit' : (target === 'flipkart' ? '🛒 Flipkart' : '🌐 Toing');
+    await ctx.answerCbQuery(toastLabel).catch(() => {});
     const ok = await setProvider(ctx, target);
     if (!ok) return;
     const { text, extra } = buildProviderPanel();
@@ -1404,6 +1426,7 @@ export function registerBotUi({
 
   bot.action('provider_set_toing', (ctx) => applyProvider(ctx, 'toing'));
   bot.action('provider_set_blinkit', (ctx) => applyProvider(ctx, 'blinkit'));
+  bot.action('provider_set_flipkart', (ctx) => applyProvider(ctx, 'flipkart'));
 
   bot.command(['engine', 'factory', 'reg', 'register', 'otp'], async (ctx) => {
     const { text, extra } = buildEnginePanel();

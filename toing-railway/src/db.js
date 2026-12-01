@@ -21,11 +21,12 @@ import {
 // Cooldown har service ka alag — is column ki value yahi normalize karta hai.
 // `source` field (jo pehle 'toing_check' / 'swiggy_block' / 'engine' jaisa tha)
 // se bhi infer hota hai, taaki purane call sites bina change chalein.
-export const SERVICES = ['toing', 'blinkit'];
+export const SERVICES = ['toing', 'blinkit', 'flipkart'];
 export function normalizeService(value) {
   const v = String(value || '').toLowerCase().trim();
   if (!v) return 'toing';
   if (v === 'blinkit' || v.startsWith('blinkit') || v.includes('blinkit')) return 'blinkit';
+  if (v === 'flipkart' || v.startsWith('flipkart') || v.includes('flipkart')) return 'flipkart';
   if (v === 'toing' || v.startsWith('toing') || v.includes('toing') || v.includes('swiggy') || v.includes('swgtns')) return 'toing';
   // 'engine', 'check', 'seed' etc. — provider-neutral, active provider par na
   // daalein: caller ko explicit service dena chahiye. Safe default toing.

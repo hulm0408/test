@@ -5,6 +5,7 @@ import { loadConfig } from './config.js';
 import { ToingDb, bootstrapEnvSessions } from './db.js';
 import { ToingClient } from './toing-client.js';
 import { BlinkitClient } from './blinkit-client.js';
+import { FlipkartClient } from './flipkart-client.js';
 import { SlotManager } from './slot-manager.js';
 import { OtpEngine } from './otp-engine.js';
 import { parseFirebaseSourceBulkInput, listPoolNumbers as fbListPoolNumbers } from './firebase-client.js';
@@ -116,9 +117,16 @@ async function main() {
     getAccessKey: () => getRuntimeConfig().blinkitAccessKey,
   });
 
+  // 2c. 🛒 Flipkart Pro client — Fast Python asyncio + httpx worker (residential IN proxy)
+  const flipkartClient = new FlipkartClient({
+    proxies: getRuntimeConfig().flipkartProxies,
+    concurrency: getRuntimeConfig().flipkartConcurrency,
+  });
+
   const providerRegistry = {
     toing: toingClient,
     blinkit: blinkitClient,
+    flipkart: flipkartClient,
   };
 
   // Abhi kaun sa provider chal raha hai (runtime setting se).
