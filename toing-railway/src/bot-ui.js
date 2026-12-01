@@ -52,6 +52,19 @@ export function registerBotUi({
     } catch { return 'toing'; }
   };
   const providerLabel = (name = activeName()) => (name === 'blinkit' ? '⚡ Blinkit Pro' : '🌐 Toing');
+
+  // Key mask — poora key kabhi chat me wapas nahi.
+  const maskKey = (k = '') => {
+    const v = String(k || '').trim();
+    if (!v) return 'not set';
+    if (v.length <= 8) return '••••';
+    return `${v.slice(0, 6)}…${v.slice(-4)}`;
+  };
+  const maskKeys = (list = []) => {
+    const arr = Array.isArray(list) ? list.filter(Boolean) : [];
+    if (!arr.length) return 'not set';
+    return arr.map(maskKey).join(', ');
+  };
   // Per-chat interactive state (import prompt / phone login flow / setkey prompt / fb_add prompt)
   const chatModes = new Map(); // chatId -> { type: 'import'|'setkey'|'login'|'fb_add', ... }
 
@@ -694,7 +707,7 @@ export function registerBotUi({
       `🔁 Auto-Failover & Pool Rotate: <b>${cfg.autoFailoverBots ? `ON (every ${cfg.poolRotateThreshold || 12} skips)` : 'OFF'}</b>`,
       `⏱ OTP Fast-Fail Timeout: <code>${Math.round(cfg.otpTimeoutMs / 1000)}s</code> (FB: <code>${Math.round(cfg.firebaseOtpTimeoutMs / 1000)}s</code>)`,
       `🚦 Toing HTTP Concurrency: <code>${cfg.toingHttpConcurrency}</code>`,
-      `🔑 Toing Access Keys (${cfg.toingAccessKeys.length}): <code>${esc(maskedKeys)}</code>`,
+      `🔑 API Keys — ${activeName() === 'blinkit' ? 'Blinkit' : 'Toing'}: <code>${esc(activeName() === 'blinkit' ? maskKey(cfg.blinkitAccessKey) : maskedKeys)}</code>`,
       `📤 Delivery Chat: <code>${esc(cfg.deliveryChatId || cfg.primaryOwnerId || 'owner DM')}</code>`,
       `🔄 Auto-Resume on Restart: <b>${cfg.autoResume ? 'ON' : 'OFF'}</b>`,
       ``,
@@ -706,8 +719,8 @@ export function registerBotUi({
       `• <code>/cooldowns</code> — Cooldown breakdown &amp; clear controls`,
       `• <code>/logs</code> — Har number ka skip/drop/success exact reason dekho`,
       `• <code>/spreadbots</code> — Saare slots ko 3 OTP bots me equally spread karo`,
-      `• <code>/setkey KEY1,KEY2</code> — Update Toing keys live`,
-      `• <code>/setchat -100123...</code> — Set delivery chat (or <code>/setchat here</code>)`,
+      `• <code>/setkey</code> — 🔑 <b>API Keys</b> panel (Toing / Blinkit choos ke key set karo)`,
+      `• <code>/setkey blinkit BLKP-...</code> — Blinkit key direct | <code>/setkey toing TNG-...</code> — Toing`,
       `• <code>/session 9876543210</code> — Fetch saved .json by phone`,
       `• <code>/retry_deliveries</code> — Retry any failed file deliveries`,
     ];
@@ -749,7 +762,7 @@ export function registerBotUi({
         Markup.button.callback(`🔄 AutoResume: ${cfg.autoResume ? 'ON' : 'OFF'}`, 'cfg_toggle_resume'),
       ],
       [
-        Markup.button.callback('🔑 Set Toing Key', 'cfg_prompt_key'),
+        Markup.button.callback('🔑 API Keys (Toing / Blinkit)', 'act_keys_panel'),
         Markup.button.callback('🏠 Dashboard', 'act_dash'),
       ],
     ];
@@ -758,6 +771,80 @@ export function registerBotUi({
       text: lines.join('\n'),
       extra: { parse_mode: 'HTML', ...Markup.inlineKeyboard(rows) },
     };
+  }
+
+  // ── 🔑 API KEY PANEL ───────────────────────────────────────────────────────
+  // Owner: "agar key set karu then option ayega blinkit aur toing ka then jo
+  // choose karke jispar key dalunga wo key save hojayega"
+  //
+  // Yahan DONO providers dikhte hain (ye ek hi jagah hai jahan dono ka zikr
+  // jaayiz hai — key kis provider ki hai wo chunna hai). Jo chuna, usi ke
+  // liye key save hoti hai; doosri service ki key bilkul nahi chhui jaati.
+  function buildKeyPanel() {
+    const cfg = getRuntimeConfig();
+    const toingKeys = Array.isArray(cfg.toingAccessKeys) ? cfg.toingAccessKeys : [];
+    const lines = [
+      '🔑 <b>API KEYS</b>',
+      '',
+      `🌐 <b>Toing</b> — ${toingKeys.length} key(s)`,
+      `   <code>${esc(maskKeys(toingKeys))}</code>`,
+      '',
+      `⚡ <b>Blinkit Pro</b>`,
+      `   <code>${esc(maskKey(cfg.blinkitAccessKey))}</code>`,
+      cfg.blinkitAccessKey ? '' : '   <i>built-in default key use ho rahi hai</i>',
+      '',
+      '<i>Neeche se provider chuno, phir key bhejo.</i>',
+    ].filter((l) => l !== '');
+
+    const rows = [
+      [
+        Markup.button.callback('🌐 Set Toing Key', 'key_pick_toing'),
+        Markup.button.callback('⚡ Set Blinkit Key', 'key_pick_blinkit'),
+      ],
+      [
+        Markup.button.callback('🗑 Clear Blinkit Key', 'key_clear_blinkit'),
+        Markup.button.callback('🔄 Refresh', 'act_keys_panel'),
+      ],
+      [Markup.button.callback('⚙️ Settings', 'act_settings'), Markup.button.callback('🏠 Dashboard', 'act_dash')],
+    ];
+
+    return { text: lines.join('\n'), extra: { parse_mode: 'HTML', ...Markup.inlineKeyboard(rows) } };
+  }
+
+  // provider chunne ke baad key ka intezaar — provider chatMode me yaad rehta hai
+  async function promptForKey(ctx, provider) {
+    const svc = String(provider || '').toLowerCase() === 'blinkit' ? 'blinkit' : 'toing';
+    chatModes.set(String(ctx.chat.id), { type: 'setkey', provider: svc });
+    const hint = svc === 'blinkit'
+      ? 'Blinkit key <code>BLKP-XXXX-XXXX-XXXX-XXXX</code> jaisi hoti hai.\nBhoolo mat: Blinkit key <b>sirf Blinkit</b> par save hogi.'
+      : 'Toing key <code>TNG-XXXX-XXXX-XXXX</code> jaisi hoti hai (multiple ho to comma se).\nYe key <b>sirf Toing</b> par save hogi.';
+    await ctx.reply([
+      `🔑 <b>${providerLabel(svc)} key bhejo</b>`,
+      '',
+      hint,
+      '',
+      '<i>Cancel: /cancel</i>',
+    ].join('\n'), { parse_mode: 'HTML' });
+  }
+
+  // Key save — sirf chuni hui service par.
+  function saveProviderKey(provider, rawText) {
+    const svc = String(provider || '').toLowerCase() === 'blinkit' ? 'blinkit' : 'toing';
+    const keys = parseCsvList(rawText);
+    if (!keys.length) return { ok: false, reason: 'no_key', service: svc };
+
+    if (svc === 'blinkit') {
+      // Blinkit single key — purani key replace hoti hai.
+      const key = keys[0];
+      if (!/^BLKP-[A-Za-z0-9]{4}-[A-Za-z0-9]{4}-[A-Za-z0-9]{4}-[A-Za-z0-9]{4}$/i.test(key)) {
+        return { ok: false, reason: 'bad_format', service: svc, key };
+      }
+      db.setSetting('blinkitAccessKey', key);
+      return { ok: true, service: svc, count: 1, key };
+    }
+
+    db.setSetting('toingAccessKeys', keys);
+    return { ok: true, service: svc, count: keys.length, key: keys[0] };
   }
 
   // ── Commands ───────────────────────────────────────────────────────────────
@@ -1548,16 +1635,44 @@ export function registerBotUi({
     );
   });
 
-  bot.command('setkey', async (ctx) => {
-    const raw = (ctx.message.text || '').replace(/^\/setkey\s*/i, '').trim();
+  // /setkey [toing|blinkit] KEY
+  // Provider na do to ACTIVE provider par key jati hai. Pehle hamesha Toing par
+  // jati thi — Blinkit ON hone par bhi (galat jagah save).
+  bot.command(['setkey', 'keys'], async (ctx) => {
+    const raw = (ctx.message.text || '').replace(/^\/(?:setkey|keys)\s*/i, '').trim();
     if (!raw) {
-      await ctx.reply('Usage: <code>/setkey TNG-XXXX-XXXX-XXXX</code> (comma-separated multiple keys supported)', { parse_mode: 'HTML' });
+      const { text, extra } = buildKeyPanel();
+      await ctx.reply(text, extra);
       return;
     }
-    const keys = parseCsvList(raw);
-    if (!keys.length) return;
-    db.setSetting('toingAccessKeys', keys);
-    await ctx.reply(`🔑 Saved <b>${keys.length}</b> Toing Access Key(s) live (round-robin active).`, { parse_mode: 'HTML' });
+    // "blinkit BLKP-..." / "toing TNG-..." / "BLKP-..." (active par)
+    const m = raw.match(/^(toing|blinkit)\s+(.+)$/i);
+    const explicit = m ? m[1].toLowerCase() : '';
+    const payload = m ? m[2] : raw;
+    const svc = explicit || activeName();
+
+    const res = saveProviderKey(svc, payload);
+    if (!res.ok) {
+      if (res.reason === 'bad_format') {
+        await ctx.reply([
+          '❌ <b>Blinkit key ka format galat hai</b>',
+          `<code>${esc(res.key || '')}</code>`,
+          '',
+          'Sahi format: <code>BLKP-XXXX-XXXX-XXXX-XXXX</code>',
+        ].join('\n'), { parse_mode: 'HTML' });
+        return;
+      }
+      await ctx.reply('❌ Valid key nahi mili.', { parse_mode: 'HTML' });
+      return;
+    }
+    await ctx.reply([
+      `🔑 ${providerLabel(res.service)} — <b>${res.count}</b> key saved ✅`,
+      `<code>${esc(maskKey(res.key))}</code>`,
+      '',
+      res.service === 'blinkit'
+        ? 'Ab agli request se yahi key use hogi (live, restart nahi).'
+        : 'Round-robin active — turant lagu.',
+    ].join('\n'), { parse_mode: 'HTML' });
   });
 
   bot.command('setchat', async (ctx) => {
@@ -2305,10 +2420,31 @@ export function registerBotUi({
     await editOrReply(ctx, text, extra);
   });
 
-  bot.action('cfg_prompt_key', async (ctx) => {
+  // Key panel — dono providers, phir chunne par key prompt
+  bot.action(['act_keys_panel', 'cfg_prompt_key'], async (ctx) => {
     await ctx.answerCbQuery().catch(() => {});
-    chatModes.set(String(ctx.chat.id), { type: 'setkey' });
-    await ctx.reply('🔑 Nayi <b>Toing Access Key</b> bhejo (multiple keys ke liye comma-separated).\n<i>Cancel: /cancel</i>', { parse_mode: 'HTML' });
+    const { text, extra } = buildKeyPanel();
+    await editOrReply(ctx, text, extra);
+  });
+
+  bot.action('key_pick_toing', async (ctx) => {
+    await ctx.answerCbQuery('🌐 Toing key').catch(() => {});
+    await promptForKey(ctx, 'toing');
+  });
+
+  bot.action('key_pick_blinkit', async (ctx) => {
+    await ctx.answerCbQuery('⚡ Blinkit key').catch(() => {});
+    await promptForKey(ctx, 'blinkit');
+  });
+
+  bot.action('key_clear_blinkit', async (ctx) => {
+    // Clear karne par built-in default wapas — koi custom key nahi.
+    db.setSetting('blinkitAccessKey', '');
+    const client = providerList.blinkit;
+    if (client?.refreshKey) client.refreshKey();
+    await ctx.answerCbQuery('🗑 Blinkit key cleared — built-in default wapas').catch(() => {});
+    const { text, extra } = buildKeyPanel();
+    await editOrReply(ctx, text, extra);
   });
 
   // ── Shared Bulk Import Handler ─────────────────────────────────────────────
@@ -2451,14 +2587,36 @@ export function registerBotUi({
     }
 
     if (mode.type === 'setkey') {
-      const keys = parseCsvList(text);
-      if (!keys.length) {
+      const svc = mode.provider || activeName();
+      const res = saveProviderKey(svc, text);
+      if (!res.ok) {
+        if (res.reason === 'bad_format') {
+          await ctx.reply([
+            '❌ <b>Blinkit key ka format galat hai</b>',
+            `<code>${esc(res.key || '')}</code>`,
+            '',
+            'Sahi format: <code>BLKP-XXXX-XXXX-XXXX-XXXX</code>',
+            '<i>Dobara bhejo ya /cancel.</i>',
+          ].join('\n'), { parse_mode: 'HTML' });
+          return;
+        }
         await ctx.reply('❌ Valid key nahi mili. Dobara bhejo ya /cancel.');
         return;
       }
-      db.setSetting('toingAccessKeys', keys);
       chatModes.delete(chatId);
-      await ctx.reply(`🔑 Saved <b>${keys.length}</b> Toing Access Key(s) live!`, { parse_mode: 'HTML' });
+      // Live apply — client ka key cache reset
+      if (res.service === 'blinkit' && providerList.blinkit?.refreshKey) {
+        providerList.blinkit.refreshKey();
+      }
+      try { await ctx.deleteMessage().catch(() => {}); } catch { /* ignore */ }
+      await ctx.reply([
+        `🔑 ${providerLabel(res.service)} — <b>${res.count}</b> key saved ✅`,
+        `<code>${esc(maskKey(res.key))}</code>`,
+        '',
+        res.service === 'blinkit'
+          ? 'Ab agli request se yahi key use hogi (live).'
+          : 'Round-robin active — turant lagu.',
+      ].join('\n'), { parse_mode: 'HTML' });
     }
   });
 

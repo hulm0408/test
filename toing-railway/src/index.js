@@ -111,6 +111,9 @@ async function main() {
   const blinkitClient = new BlinkitClient({
     baseUrl: getRuntimeConfig().blinkitBaseUrl,
     accessKey: getRuntimeConfig().blinkitAccessKey,
+    // ⚡ LIVE key — `/setkey` ya key panel se Blinkit key badli to agli
+    // request usi nayi key se jayegi (restart nahi chahiye).
+    getAccessKey: () => getRuntimeConfig().blinkitAccessKey,
   });
 
   const providerRegistry = {
