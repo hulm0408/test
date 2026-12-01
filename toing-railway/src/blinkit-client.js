@@ -95,9 +95,15 @@ export class BlinkitClient {
     logger = null,
     timeouts = {},
     concurrency = 12,
+    getAccessKey = null,
   } = {}) {
     this.baseUrl = String(baseUrl || DEFAULTS.baseUrl).replace(/\/+$/, '');
-    this.accessKey = String(accessKey || DEFAULTS.accessKey).trim();
+    // LIVE key: `/setkey` (ya key panel) se key badalte hi agli request usi
+    // nayi key se jati hai — restart ki zarurat nahi. `getAccessKey` diya ho
+    // to wo hamesha jeetta hai; warna static `accessKey`.
+    this._staticAccessKey = String(accessKey || '').trim();
+    this._getAccessKey = typeof getAccessKey === 'function' ? getAccessKey : null;
+    this.accessKey = this._resolveKey();
     this.fetchImpl = fetchImpl || globalThis.fetch;
     this.logger = logger;
     this.concurrency = Math.max(1, Number(concurrency) || 12);
@@ -117,6 +123,26 @@ export class BlinkitClient {
       sendOtp: 0, verifyOtp: 0, exportOk: 0, alreadyRegistered: 0,
     };
     this._keyValid = null; // null = pata nahi, true/false = checked
+  }
+
+  // Har request se pehle current key — setting badalte hi live ho jati hai.
+  _resolveKey() {
+    let k = '';
+    try {
+      if (this._getAccessKey) k = String(this._getAccessKey() || '').trim();
+    } catch { /* ignore */ }
+    return k || this._staticAccessKey || DEFAULTS.accessKey;
+  }
+
+  // Key badli to cache (validate_key ka result) reset — warna purani key ka
+  // "valid ✅" nayi key par bhi maan liya jata.
+  refreshKey() {
+    const next = this._resolveKey();
+    if (next !== this.accessKey) {
+      this.accessKey = next;
+      this._keyValid = null;
+    }
+    return this.accessKey;
   }
 
   _log(level, msg) {
@@ -139,6 +165,8 @@ export class BlinkitClient {
   }
 
   async _request(path, { method = 'POST', body, timeoutMs = 25_000, retries = 1 } = {}) {
+    // Live key — panel se key badli to agli request nayi key se jayegi.
+    this.refreshKey();
     const url = `${this.baseUrl}${path}`;
     for (let attempt = 0; attempt <= retries; attempt++) {
       const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
@@ -185,6 +213,7 @@ export class BlinkitClient {
   // ── key preflight ───────────────────────────────────────────────────────
   // Key valid hai ya nahi — OTP bhejne se pehle. Ek hi baar check hota hai.
   async validateKey() {
+    this.refreshKey();
     if (this._keyValid === true) return { ok: true, valid: true, cached: true };
     return this._slot(async () => {
       const res = await this._request(
