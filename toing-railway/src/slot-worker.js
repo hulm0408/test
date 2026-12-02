@@ -766,7 +766,7 @@ export class SlotWorker {
           phone: lockedPhone,
           outcome: 'drop',
           reason: 'send_otp_failed',
-          detail: `${sendRes.reason || 'Toing send_otp failed'}${sendRes.status ? ` (HTTP ${sendRes.status})` : ''}`,
+          detail: `${sendRes.reason || `${this._providerTag()} send_otp failed`}${sendRes.status ? ` (HTTP ${sendRes.status})` : ''}`,
           durationMs: Date.now() - cycleStart,
         });
         this._setStage('backoff', '');

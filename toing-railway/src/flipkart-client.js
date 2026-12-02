@@ -198,6 +198,10 @@ export class FlipkartClient {
     }, null, 2);
   }
 
+  getStats() {
+    return this.stats();
+  }
+
   stats() {
     return {
       keysCount: this.proxies.length,

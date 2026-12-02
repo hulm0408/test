@@ -132,12 +132,19 @@ class FlipkartEngine:
         self.sessions[phone] = sess
         return sess
 
-    async def _ensure_warmed(self, sess: PhoneSession) -> None:
-        if sess.warmed and sess.client.cookies.get("T"):
+    async def _ensure_warmed(self, sess: PhoneSession, force: bool = False) -> None:
+        if not force and sess.warmed and sess.client.cookies.get("T"):
             return
         r = await sess.client.get(FK_HOME, headers={"User-Agent": UA, "Accept": "text/html,*/*"})
         if r.status_code < 400:
             sess.warmed = True
+
+    async def _post_with_dc_retry(self, sess: PhoneSession, url: str, **kwargs) -> httpx.Response:
+        r = await sess.client.post(url, **kwargs)
+        if r.status_code == 406:
+            await self._ensure_warmed(sess, force=True)
+            r = await sess.client.post(url, **kwargs)
+        return r
 
     def _extract_error(self, data: dict, status: int) -> str:
         if not isinstance(data, dict):
@@ -163,7 +170,8 @@ class FlipkartEngine:
         try:
             await self._ensure_warmed(sess)
             login_id = f"+91{phone}"
-            r = await sess.client.post(
+            r = await self._post_with_dc_retry(
+                sess,
                 f"{FK_API}/6/user/signup/status",
                 json={"loginId": login_id},
                 headers={**BASE_HEADERS, "Content-Type": "application/json"},
@@ -209,7 +217,8 @@ class FlipkartEngine:
             use_mode = mode or sess.mode or "signup"
 
             if use_mode == "login":
-                r = await sess.client.post(
+                r = await self._post_with_dc_retry(
+                    sess,
                     f"{FK_API}/7/user/otp/generate",
                     json={"loginId": login_id},
                     headers={**BASE_HEADERS, "Content-Type": "application/json"},
@@ -221,7 +230,8 @@ class FlipkartEngine:
                     "state": state_val,
                     "churnEmailRequest": "false",
                 })
-                r = await sess.client.post(
+                r = await self._post_with_dc_retry(
+                    sess,
                     f"{FK_API}/5/user/otp/generate",
                     content=body,
                     headers={**BASE_HEADERS, "Content-Type": "application/x-www-form-urlencoded"},
