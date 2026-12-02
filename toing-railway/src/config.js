@@ -102,7 +102,7 @@ export function loadConfig(env = process.env) {
     blinkitAccessKey: env.BLINKIT_ACCESS_KEY || '',
     flipkartProxies: parseCsvList(
       env.FLIPKART_PROXY_URLS
-      || 'http://res-in-sid-qopmefn2:pgw-968e1db878249b7d70e51b0a1b8279758a0a5f6a3c19ac18@gw.proxyrise.com:443,http://res-in-sid-gglctakl:pgw-19087149893126234005cdf77659bd447fde4fcd7714bd30@gw.proxyrise.com:443'
+      || 'http://res-in-rotate:pgw-cf08083afe0928ca4f48fe2a41411331084aa209d757d454@gw.proxyrise.com:443'
     ),
     flipkartConcurrency: envInt(env, 'FLIPKART_CONCURRENCY', 16, 1, 64),
     firebaseConcurrency: envInt(env, 'FIREBASE_CONCURRENCY', 12, 1, 30),
