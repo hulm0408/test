@@ -138,6 +138,7 @@ export class FlipkartClient {
     try {
       const res = await this._rpc('send_otp', { mobile: phone, mode }, 25_000);
       if (res.status === 429) this.metrics.rateLimited429 += 1;
+      if (!res.ok && !res.reason && res.error) res.reason = res.error;
       return res;
     } catch (err) {
       return { ok: false, reason: String(err?.message || err) };
@@ -150,12 +151,14 @@ export class FlipkartClient {
     if (!phone) return { ok: false, reason: 'invalid mobile' };
     this.metrics.verifyOtp += 1;
     try {
-      return await this._rpc('verify_otp', {
+      const res = await this._rpc('verify_otp', {
         mobile: phone,
         otp: String(otp || ''),
         requestId: String(requestId || sid || tid || ''),
         mode,
       }, 25_000);
+      if (res && !res.ok && !res.reason && res.error) res.reason = res.error;
+      return res;
     } catch (err) {
       return { ok: false, reason: String(err?.message || err) };
     }

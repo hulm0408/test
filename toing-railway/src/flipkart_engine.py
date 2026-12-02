@@ -5,6 +5,7 @@ Uses httpx.AsyncClient with connection pooling & IN residential proxy rotation.
 """
 
 import asyncio
+import inspect
 import json
 import os
 import secrets
@@ -122,12 +123,18 @@ class FlipkartEngine:
             sess.updated_at = time.time()
             return sess
         proxy = self._next_proxy()
-        client = httpx.AsyncClient(
-            proxy=proxy,
-            timeout=httpx.Timeout(20.0, connect=12.0),
-            limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
-            follow_redirects=True,
-        )
+        client_kwargs = {
+            "timeout": httpx.Timeout(20.0, connect=12.0),
+            "limits": httpx.Limits(max_connections=32, max_keepalive_connections=16),
+            "follow_redirects": True,
+        }
+        if proxy:
+            params = inspect.signature(httpx.AsyncClient.__init__).parameters
+            if "proxy" in params:
+                client_kwargs["proxy"] = proxy
+            else:
+                client_kwargs["proxies"] = proxy
+        client = httpx.AsyncClient(**client_kwargs)
         sess = PhoneSession(phone=phone, proxy=proxy, client=client)
         self.sessions[phone] = sess
         return sess
@@ -406,7 +413,8 @@ async def main() -> None:
             else:
                 res = {"ok": False, "error": f"unknown cmd: {cmd}"}
         except Exception as e:
-            res = {"ok": False, "error": str(e)[:200]}
+            err_msg = str(e)[:200] or "Flipkart engine error"
+            res = {"ok": False, "error": err_msg, "reason": err_msg}
 
         out = json.dumps({"id": req_id, "result": res}, ensure_ascii=False) + "\n"
         sys.stdout.write(out)

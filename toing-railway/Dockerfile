@@ -25,7 +25,7 @@ COPY . .
 # Verify built-in node:sqlite + ESM syntax of all source files at build time
 RUN node --no-warnings=ExperimentalWarning --input-type=module -e \
     "import { DatabaseSync } from 'node:sqlite'; const d = new DatabaseSync(':memory:'); d.close(); console.log('node:sqlite OK');" \
-    && python3 -c "import httpx; print('python3 httpx OK')" \
+    && python3 -c "import asyncio, httpx; from src.flipkart_engine import FlipkartEngine; async def t(): e = FlipkartEngine(); s = await e._get_session('9999999999'); await s.client.aclose(); asyncio.run(t()); print('python3 httpx + FlipkartEngine OK')" \
     && python3 -m py_compile src/flipkart_engine.py \
     && for f in src/*.js; do node --check "$f" || exit 1; done \
     && echo "All src/*.js & flipkart_engine.py OK"
