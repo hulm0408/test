@@ -100,6 +100,8 @@ export function loadConfig(env = process.env) {
     otpProvider: String(env.OTP_PROVIDER || 'toing').toLowerCase(),
     blinkitBaseUrl: env.BLINKIT_PRO_BASE_URL || 'https://storelex.store/webapp',
     blinkitAccessKey: env.BLINKIT_ACCESS_KEY || '',
+    swiggyBaseUrl: env.SWIGGY_WEB_BASE_URL || 'https://storelex.store/swiggy_web',
+    swiggyAccessKey: env.SWIGGY_ACCESS_KEY || 'SWG-WZEY-9089-69ZS',
     flipkartProxies: parseCsvList(
       env.FLIPKART_PROXY_URLS
       || 'http://res-in-rotate:pgw-cf08083afe0928ca4f48fe2a41411331084aa209d757d454@gw.proxyrise.com:443'

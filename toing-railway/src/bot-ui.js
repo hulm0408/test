@@ -54,6 +54,7 @@ export function registerBotUi({
   const providerLabel = (name = activeName()) => {
     if (name === 'blinkit') return '⚡ Blinkit Pro';
     if (name === 'flipkart') return '🛒 Flipkart';
+    if (name === 'swiggy') return '🍔 Swiggy';
     return '🌐 Toing';
   };
 
@@ -797,6 +798,9 @@ export function registerBotUi({
       `   <code>${esc(maskKey(cfg.blinkitAccessKey))}</code>`,
       cfg.blinkitAccessKey ? '' : '   <i>built-in default key use ho rahi hai</i>',
       '',
+      `🍔 <b>Swiggy</b>`,
+      `   <code>${esc(maskKey(cfg.swiggyAccessKey))}</code>`,
+      '',
       '<i>Neeche se provider chuno, phir key bhejo.</i>',
     ].filter((l) => l !== '');
 
@@ -806,7 +810,10 @@ export function registerBotUi({
         Markup.button.callback('⚡ Set Blinkit Key', 'key_pick_blinkit'),
       ],
       [
+        Markup.button.callback('🍔 Set Swiggy Key', 'key_pick_swiggy'),
         Markup.button.callback('🗑 Clear Blinkit Key', 'key_clear_blinkit'),
+      ],
+      [
         Markup.button.callback('🔄 Refresh', 'act_keys_panel'),
       ],
       [Markup.button.callback('⚙️ Settings', 'act_settings'), Markup.button.callback('🏠 Dashboard', 'act_dash')],
@@ -817,11 +824,14 @@ export function registerBotUi({
 
   // provider chunne ke baad key ka intezaar — provider chatMode me yaad rehta hai
   async function promptForKey(ctx, provider) {
-    const svc = String(provider || '').toLowerCase() === 'blinkit' ? 'blinkit' : 'toing';
+    const raw = String(provider || '').toLowerCase();
+    const svc = raw === 'blinkit' ? 'blinkit' : (raw === 'swiggy' ? 'swiggy' : 'toing');
     chatModes.set(String(ctx.chat.id), { type: 'setkey', provider: svc });
     const hint = svc === 'blinkit'
       ? 'Blinkit key <code>BLKP-XXXX-XXXX-XXXX-XXXX</code> jaisi hoti hai.\nBhoolo mat: Blinkit key <b>sirf Blinkit</b> par save hogi.'
-      : 'Toing key <code>TNG-XXXX-XXXX-XXXX</code> jaisi hoti hai (multiple ho to comma se).\nYe key <b>sirf Toing</b> par save hogi.';
+      : svc === 'swiggy'
+        ? 'Koi bhi Swiggy key bhejo (e.g. <code>SWG-XXXX-XXXX-XXXX</code>).\nYe key <b>sirf Swiggy</b> par save hogi (turant live lagu).'
+        : 'Toing key <code>TNG-XXXX-XXXX-XXXX</code> jaisi hoti hai (multiple ho to comma se).\nYe key <b>sirf Toing</b> par save hogi.';
     await ctx.reply([
       `🔑 <b>${providerLabel(svc)} key bhejo</b>`,
       '',
@@ -833,7 +843,8 @@ export function registerBotUi({
 
   // Key save — sirf chuni hui service par.
   function saveProviderKey(provider, rawText) {
-    const svc = String(provider || '').toLowerCase() === 'blinkit' ? 'blinkit' : 'toing';
+    const raw = String(provider || '').toLowerCase();
+    const svc = raw === 'blinkit' ? 'blinkit' : (raw === 'swiggy' ? 'swiggy' : 'toing');
     const keys = parseCsvList(rawText);
     if (!keys.length) return { ok: false, reason: 'no_key', service: svc };
 
@@ -844,6 +855,12 @@ export function registerBotUi({
         return { ok: false, reason: 'bad_format', service: svc, key };
       }
       db.setSetting('blinkitAccessKey', key);
+      return { ok: true, service: svc, count: 1, key };
+    }
+
+    if (svc === 'swiggy') {
+      const key = keys[0];
+      db.setSetting('swiggyAccessKey', key);
       return { ok: true, service: svc, count: 1, key };
     }
 
@@ -1322,21 +1339,34 @@ export function registerBotUi({
           '📦 Numbers: <b>Firebase / Telegram slots</b> · OTP: <b>Stream</b>',
           '🧊 Cooldown: <b>Flipkart ka apna alag</b>',
         ]
-        : [
-          '🔀 <b>OTP PROVIDER</b>',
-          '',
-          '🌐 <b>Toing</b> — active ✅',
-          '   • <code>check_mobile</code> se pata chalta hai number naya hai ya purana',
-          '   • Already registered = <b>login mode</b> (JSON phir bhi banta hai)',
-          '',
-          '📦 Numbers: <b>Firebase panels</b> · OTP: <b>Firebase stream</b>',
-          '🧊 Cooldown: <b>Toing ka apna alag</b>',
-        ];
+        : cur === 'swiggy'
+          ? [
+            '🔀 <b>OTP PROVIDER</b>',
+            '',
+            '🍔 <b>Swiggy</b> — active ✅',
+            '   • API: <i>storelex.store/swiggy_web</i>',
+            `   • Key: <code>${esc(maskKey(cfg.swiggyAccessKey))}</code>`,
+            '   • Already registered = <b>Login → Delete OTP → Delete → Fresh Login OTP</b> 🔄',
+            '',
+            '📦 Numbers: <b>Firebase / Telegram slots</b> · OTP: <b>Stream</b>',
+            '🧊 Cooldown: <b>Swiggy ka apna alag</b>',
+          ]
+          : [
+            '🔀 <b>OTP PROVIDER</b>',
+            '',
+            '🌐 <b>Toing</b> — active ✅',
+            '   • <code>check_mobile</code> se pata chalta hai number naya hai ya purana',
+            '   • Already registered = <b>login mode</b> (JSON phir bhi banta hai)',
+            '',
+            '📦 Numbers: <b>Firebase panels</b> · OTP: <b>Firebase stream</b>',
+            '🧊 Cooldown: <b>Toing ka apna alag</b>',
+          ];
 
     const buttons = [];
     if (cur !== 'toing') buttons.push([Markup.button.callback('🌐 Use Toing', 'provider_set_toing')]);
     if (cur !== 'blinkit') buttons.push([Markup.button.callback('⚡ Use Blinkit Pro', 'provider_set_blinkit')]);
     if (cur !== 'flipkart') buttons.push([Markup.button.callback('🛒 Use Flipkart (Python)', 'provider_set_flipkart')]);
+    if (cur !== 'swiggy') buttons.push([Markup.button.callback('🍔 Use Swiggy', 'provider_set_swiggy')]);
     buttons.push([Markup.button.callback('🔄 Refresh', 'provider_panel')]);
     buttons.push([Markup.button.callback('🏠 Dashboard', 'act_dash')]);
 
@@ -1386,12 +1416,16 @@ export function registerBotUi({
         ? '⚡ Ab Blinkit IDs banengi.'
         : target === 'flipkart'
           ? '🛒 Ab Flipkart (Fast Python) IDs banengi.'
-          : '🌐 Ab Toing se JSON banenge.',
+          : target === 'swiggy'
+            ? '🍔 Ab Swiggy IDs banengi (already-reg par login → delete OTP → fresh login).'
+            : '🌐 Ab Toing se JSON banenge.',
       target === 'blinkit'
         ? '⏭ Already registered number <b>default skip</b> hoga (OTP nahi bhejega).'
         : target === 'flipkart'
           ? '🔍 Pre-check se fresh aur registered dono handle honge (cooldown alag).'
-          : '🔑 Already registered number login mode me chalega.',
+          : target === 'swiggy'
+            ? '🔄 Already registered number delete karke usi par fresh login hoga.'
+            : '🔑 Already registered number login mode me chalega.',
       '',
       '📊 <code>/engine</code> — dono pipelines live',
     ].join('\n'), { parse_mode: 'HTML' }).catch(() => {});
@@ -1413,7 +1447,7 @@ export function registerBotUi({
   // Panel edit fail ho (purana message delete ho gaya / 48h limit) to naya reply —
   // warna user ko lagta hai click ne kuch kiya hi nahi.
   async function applyProvider(ctx, target) {
-    const toastLabel = target === 'blinkit' ? '⚡ Blinkit' : (target === 'flipkart' ? '🛒 Flipkart' : '🌐 Toing');
+    const toastLabel = target === 'blinkit' ? '⚡ Blinkit' : (target === 'flipkart' ? '🛒 Flipkart' : (target === 'swiggy' ? '🍔 Swiggy' : '🌐 Toing'));
     await ctx.answerCbQuery(toastLabel).catch(() => {});
     const ok = await setProvider(ctx, target);
     if (!ok) return;
@@ -1427,6 +1461,7 @@ export function registerBotUi({
   bot.action('provider_set_toing', (ctx) => applyProvider(ctx, 'toing'));
   bot.action('provider_set_blinkit', (ctx) => applyProvider(ctx, 'blinkit'));
   bot.action('provider_set_flipkart', (ctx) => applyProvider(ctx, 'flipkart'));
+  bot.action('provider_set_swiggy', (ctx) => applyProvider(ctx, 'swiggy'));
 
   bot.command(['engine', 'factory', 'reg', 'register', 'otp'], async (ctx) => {
     const { text, extra } = buildEnginePanel();
@@ -1668,8 +1703,8 @@ export function registerBotUi({
       await ctx.reply(text, extra);
       return;
     }
-    // "blinkit BLKP-..." / "toing TNG-..." / "BLKP-..." (active par)
-    const m = raw.match(/^(toing|blinkit)\s+(.+)$/i);
+    // "blinkit BLKP-..." / "toing TNG-..." / "swiggy SWG-..." / "SWG-..." (active par)
+    const m = raw.match(/^(toing|blinkit|swiggy)\s+(.+)$/i);
     const explicit = m ? m[1].toLowerCase() : '';
     const payload = m ? m[2] : raw;
     const svc = explicit || activeName();
@@ -2458,6 +2493,11 @@ export function registerBotUi({
   bot.action('key_pick_blinkit', async (ctx) => {
     await ctx.answerCbQuery('⚡ Blinkit key').catch(() => {});
     await promptForKey(ctx, 'blinkit');
+  });
+
+  bot.action('key_pick_swiggy', async (ctx) => {
+    await ctx.answerCbQuery('🍔 Swiggy key').catch(() => {});
+    await promptForKey(ctx, 'swiggy');
   });
 
   bot.action('key_clear_blinkit', async (ctx) => {

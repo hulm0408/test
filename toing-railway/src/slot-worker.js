@@ -88,7 +88,7 @@ export class SlotWorker {
         detail,
         durationMs,
       });
-    } catch {}
+    } catch { }
 
     if (!logConsole) return;
     const tag = `[Slot #${this.account.slotNo}]`;
@@ -106,7 +106,7 @@ export class SlotWorker {
   _providerTag() {
     try {
       const p = String(this.getRuntimeConfig?.().otpProvider || 'toing').toLowerCase();
-      if (p === 'blinkit' || p === 'flipkart') return p;
+      if (p === 'blinkit' || p === 'flipkart' || p === 'swiggy') return p;
       return 'toing';
     } catch { return 'toing'; }
   }
@@ -152,7 +152,7 @@ export class SlotWorker {
     this.pauseReason = '';
     const waiters = this._pauseWaiter || [];
     this._pauseWaiter = [];
-    for (const fn of waiters) { try { fn(); } catch {} }
+    for (const fn of waiters) { try { fn(); } catch { } }
   }
 
   isPaused() {
@@ -234,7 +234,7 @@ export class SlotWorker {
         ? Math.min(gracefulMs, 15_000)
         : Math.min(gracefulMs, 3_000);
       await Promise.race([
-        this._loopPromise.catch(() => {}),
+        this._loopPromise.catch(() => { }),
         sleep(waitMs),
       ]);
     }
@@ -243,7 +243,7 @@ export class SlotWorker {
       this.currentPhone = '';
     }
     if (this.client) {
-      try { await this.client.disconnect(); } catch {}
+      try { await this.client.disconnect(); } catch { }
       this.client = null;
     }
     this.running = false;
@@ -268,7 +268,7 @@ export class SlotWorker {
     const oldClient = this.client;
     this.client = null;
     if (oldClient) {
-      try { await oldClient.disconnect(); } catch {}
+      try { await oldClient.disconnect(); } catch { }
     }
   }
 
@@ -802,7 +802,7 @@ export class SlotWorker {
               slotId: this.account.id,
               cooldownMs: coolMin * 60_000,
               source: 'otp_timeout',
-            service: this._providerTag(),
+              service: this._providerTag(),
             });
             lockedPhone = '';
           }
@@ -871,7 +871,7 @@ export class SlotWorker {
               slotId: this.account.id,
               cooldownMs: coolMin * 60_000,
               source: 'otp_timeout',
-            service: this._providerTag(),
+              service: this._providerTag(),
             });
             lockedPhone = '';
           } else {
@@ -936,13 +936,145 @@ export class SlotWorker {
         return;
       }
 
+      let activeSendRes = sendRes;
+      let activeIsNew = isNew;
+
+      // 5b. 🍔 SWIGGY SPECIAL FLOW: already-registered number ko login ke baad
+      // delete OTP bhej kar delete karo, phir SAME number par fresh login/signup OTP!
+      if (this._providerTag() === 'swiggy' && !activeIsNew) {
+        this._setStage('deleting', lockedPhone);
+        this.db.updateClaimStage(lockedPhone, this.account.id, 'deleting');
+
+        const delWm = await this.client.captureOtpWatermark(lockedPhone);
+        if (this._isAborted()) return;
+
+        const delStart = await this.toingClient.deleteStart(lockedPhone, {
+          preferredKey: activeSendRes.key || '',
+          shouldAbort: () => this._isAborted(),
+        });
+        if (delStart?.aborted || this._isAborted()) return;
+        if (!delStart?.ok) {
+          this.lastError = `delete_start: ${delStart?.reason || 'failed'}`.slice(0, 180);
+          this._logNumberEvent({
+            phone: lockedPhone,
+            outcome: 'drop',
+            reason: 'delete_start_failed',
+            detail: delStart?.reason || 'Swiggy delete OTP send fail',
+            durationMs: Date.now() - cycleStart,
+          });
+          return;
+        }
+
+        const delOtp = await this.client.waitForOtp(lockedPhone, {
+          watermark: delWm,
+          timeoutMs: cfg.otpTimeoutMs,
+          refreshMs: cfg.otpRefreshMs,
+          shouldAbort: () => this._isAborted(),
+        });
+        if (delOtp?.aborted || this._isAborted()) return;
+        if (!delOtp?.ok) {
+          this._logNumberEvent({
+            phone: lockedPhone,
+            outcome: 'drop',
+            reason: 'delete_otp_timeout',
+            detail: 'Swiggy delete OTP timeout',
+            durationMs: Date.now() - cycleStart,
+          });
+          return;
+        }
+
+        const delConf = await this.toingClient.deleteConfirm(lockedPhone, delOtp.code, {
+          preferredKey: activeSendRes.key || '',
+          shouldAbort: () => this._isAborted(),
+        });
+        if (delConf?.aborted || this._isAborted()) return;
+        if (!delConf?.ok) {
+          this._logNumberEvent({
+            phone: lockedPhone,
+            outcome: 'drop',
+            reason: 'delete_confirm_failed',
+            detail: delConf?.reason || 'Swiggy delete confirm fail',
+            durationMs: Date.now() - cycleStart,
+          });
+          return;
+        }
+
+        console.log(`[Slot #${this.account.slotNo}] 🗑 DELETED existing Swiggy ${lockedPhone} — ab fresh login OTP bhej raha hoon`);
+
+        // Fresh login/signup on same number
+        this._setStage('relogin_otp', lockedPhone);
+        this.db.updateClaimStage(lockedPhone, this.account.id, 'relogin_otp');
+        const reWm = await this.client.captureOtpWatermark(lockedPhone);
+        if (this._isAborted()) return;
+
+        const reSend = await this.toingClient.sendOtp(lockedPhone, {
+          preferredKey: activeSendRes.key || '',
+          shouldAbort: () => this._isAborted(),
+        });
+        if (reSend?.aborted || this._isAborted()) return;
+        if (!reSend?.ok) {
+          this._logNumberEvent({
+            phone: lockedPhone,
+            outcome: 'drop',
+            reason: 'relogin_send_otp_failed',
+            detail: reSend?.reason || 'Swiggy re-login send_otp fail',
+            durationMs: Date.now() - cycleStart,
+          });
+          return;
+        }
+
+        const reOtp = await this.client.waitForOtp(lockedPhone, {
+          watermark: reWm,
+          timeoutMs: cfg.otpTimeoutMs,
+          refreshMs: cfg.otpRefreshMs,
+          shouldAbort: () => this._isAborted(),
+        });
+        if (reOtp?.aborted || this._isAborted()) return;
+        if (!reOtp?.ok) {
+          this._logNumberEvent({
+            phone: lockedPhone,
+            outcome: 'drop',
+            reason: 'relogin_otp_timeout',
+            detail: 'Swiggy re-login OTP timeout',
+            durationMs: Date.now() - cycleStart,
+          });
+          return;
+        }
+
+        const reVerify = await this.toingClient.verifyOtp({
+          mobile: lockedPhone,
+          otp: reOtp.code,
+          sid: reSend.sid,
+          tid: reSend.tid,
+          deviceId: reSend.deviceId,
+          isNew: true,
+        }, {
+          preferredKey: reSend.key || activeSendRes.key || '',
+          shouldAbort: () => this._isAborted(),
+        });
+        if (reVerify?.aborted || this._isAborted()) return;
+        if (!reVerify?.ok) {
+          this._logNumberEvent({
+            phone: lockedPhone,
+            outcome: 'drop',
+            reason: 'relogin_verify_failed',
+            detail: reVerify?.reason || 'Swiggy re-login verify fail',
+            durationMs: Date.now() - cycleStart,
+          });
+          return;
+        }
+
+        activeSendRes = reSend;
+        activeIsNew = true;
+      }
+
       // 6. Export clean session JSON (3x automatic retry so verified account is NEVER lost)
       this._setStage('exporting', lockedPhone);
       this.db.updateClaimStage(lockedPhone, this.account.id, 'exporting');
 
       const exportRes = await this.toingClient.exportAccount(lockedPhone, {
-        otpState: sendRes,
-        preferredKey: sendRes.key || '',
+        otpState: activeSendRes,
+        preferredKey: activeSendRes.key || '',
       });
 
       const durationMs = Date.now() - cycleStart;
@@ -952,7 +1084,7 @@ export class SlotWorker {
         phone: lockedPhone,
         slotId: this.account.id,
         otpBot: this.otpBotProfile,
-        isNew,
+        isNew: activeIsNew,
         exportObj: exportRes.exportObj,
         // Filename provider se — Blinkit bana to blinkit-*.json
         fileName: `${this._providerTag()}-${lockedPhone}.json`,
@@ -985,7 +1117,7 @@ export class SlotWorker {
       // Only destroy & recreate TelegramClient on dead sessions or real connection errors —
       // NEVER tear down a healthy MTProto socket on FLOOD_WAIT or non-fatal bot UI errors!
       if (this.client && (action === 'dead' || isConnectionError(err))) {
-        try { await this.client.disconnect(); } catch {}
+        try { await this.client.disconnect(); } catch { }
         this.client = null;
       }
       if (action === 'dead') {

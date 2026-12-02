@@ -6,6 +6,7 @@ import { ToingDb, bootstrapEnvSessions } from './db.js';
 import { ToingClient } from './toing-client.js';
 import { BlinkitClient } from './blinkit-client.js';
 import { FlipkartClient } from './flipkart-client.js';
+import { SwiggyClient } from './swiggy-client.js';
 import { SlotManager } from './slot-manager.js';
 import { OtpEngine } from './otp-engine.js';
 import { parseFirebaseSourceBulkInput, listPoolNumbers as fbListPoolNumbers } from './firebase-client.js';
@@ -95,6 +96,8 @@ async function main() {
       otpProvider: String(s.otpProvider || baseConfig.otpProvider || 'toing').toLowerCase(),
       blinkitBaseUrl: String(s.blinkitBaseUrl || baseConfig.blinkitBaseUrl || '').replace(/\/+$/, ''),
       blinkitAccessKey: String(s.blinkitAccessKey || baseConfig.blinkitAccessKey || ''),
+      swiggyBaseUrl: String(s.swiggyBaseUrl || baseConfig.swiggyBaseUrl || 'https://storelex.store/swiggy_web').replace(/\/+$/, ''),
+      swiggyAccessKey: String(s.swiggyAccessKey || baseConfig.swiggyAccessKey || 'SWG-WZEY-9089-69ZS'),
     };
   };
 
@@ -123,10 +126,17 @@ async function main() {
     concurrency: getRuntimeConfig().flipkartConcurrency,
   });
 
+  // 2d. 🍔 Swiggy Pro Web client — storelex.store/swiggy_web (any SWG-* key, delete-then-relogin on existing)
+  const swiggyClient = new SwiggyClient({
+    getBaseUrl: () => getRuntimeConfig().swiggyBaseUrl,
+    getAccessKey: () => getRuntimeConfig().swiggyAccessKey,
+  });
+
   const providerRegistry = {
     toing: toingClient,
     blinkit: blinkitClient,
     flipkart: flipkartClient,
+    swiggy: swiggyClient,
   };
 
   // Abhi kaun sa provider chal raha hai (runtime setting se).
@@ -171,6 +181,8 @@ async function main() {
       sendOtp: (...a) => activeProvider().sendOtp(...a),
       verifyOtp: (...a) => activeProvider().verifyOtp(...a),
       exportAccount: (...a) => activeProvider().exportAccount(...a),
+      deleteStart: (...a) => activeProvider().deleteStart?.(...a),
+      deleteConfirm: (...a) => activeProvider().deleteConfirm?.(...a),
       getStats: () => activeProvider().getStats?.(),
     },
     getRuntimeConfig,
@@ -196,6 +208,8 @@ async function main() {
       sendOtp: (...a) => activeProvider().sendOtp(...a),
       verifyOtp: (...a) => activeProvider().verifyOtp(...a),
       exportAccount: (...a) => activeProvider().exportAccount(...a),
+      deleteStart: (...a) => activeProvider().deleteStart?.(...a),
+      deleteConfirm: (...a) => activeProvider().deleteConfirm?.(...a),
       getStats: () => activeProvider().getStats?.(),
     },
     logger: console,

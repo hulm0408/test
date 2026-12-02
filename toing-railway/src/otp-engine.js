@@ -101,7 +101,7 @@ export class OtpEngine {
   _providerTag() {
     try {
       const p = String(this.getRuntimeConfig?.().otpProvider || 'toing').toLowerCase();
-      if (p === 'blinkit' || p === 'flipkart') return p;
+      if (p === 'blinkit' || p === 'flipkart' || p === 'swiggy') return p;
       return 'toing';
     } catch { return 'toing'; }
   }
@@ -465,9 +465,11 @@ export class OtpEngine {
         }
 
         this.stats.otp += 1;
-        try { this.db.recordFirebaseOtpResult(otp.sourceId || item.source?.id, {
-          ok: true, deviceId: otp.deviceId || item.deviceId || '', latencyMs: 0,
-        }); } catch { /* ignore */ }
+        try {
+          this.db.recordFirebaseOtpResult(otp.sourceId || item.source?.id, {
+            ok: true, deviceId: otp.deviceId || item.deviceId || '', latencyMs: 0,
+          });
+        } catch { /* ignore */ }
 
         // 6. verify
         this._setStage(phone, E_STAGE.VERIFYING, `otp ${otp.code}`, mode);
@@ -490,10 +492,82 @@ export class OtpEngine {
         }
         this.stats.verified += 1;
 
+        let activeOtpState = otpState;
+        let activeIsNew = isNew;
+
+        // 6b. 🍔 SWIGGY: already-registered login ke baad delete OTP -> delete -> same number fresh login
+        if (this._providerTag() === 'swiggy' && !activeIsNew) {
+          const delWait = this.hub.waitForOtp(phone, {
+            deviceIds: [item.deviceId].filter(Boolean),
+            timeoutMs: otpTimeoutMs,
+            shouldAbort: () => !this._running(),
+          });
+          const delStart = await this.toingClient.deleteStart(phone, {
+            preferredKey: activeOtpState.key || '',
+            shouldAbort: () => !this._running(),
+          }).catch((e) => ({ ok: false, reason: String(e?.message || e) }));
+          if (!delStart?.ok) {
+            delWait.cancel?.();
+            this._fail(phone, laneId, String(delStart?.reason || 'delete start fail').slice(0, 40));
+            continue;
+          }
+          const delOtp = await delWait;
+          if (!delOtp?.ok) {
+            this._fail(phone, laneId, 'delete OTP timeout');
+            continue;
+          }
+          const delConf = await this.toingClient.deleteConfirm(phone, delOtp.code, {
+            preferredKey: activeOtpState.key || '',
+            shouldAbort: () => !this._running(),
+          }).catch((e) => ({ ok: false, reason: String(e?.message || e) }));
+          if (!delConf?.ok) {
+            this._fail(phone, laneId, String(delConf?.reason || 'delete confirm fail').slice(0, 40));
+            continue;
+          }
+
+          const reWait = this.hub.waitForOtp(phone, {
+            deviceIds: [item.deviceId].filter(Boolean),
+            timeoutMs: otpTimeoutMs,
+            shouldAbort: () => !this._running(),
+          });
+          const reSend = await this.toingClient.sendOtp(phone, {
+            preferredKey: activeOtpState.key || '',
+            shouldAbort: () => !this._running(),
+          }).catch((e) => ({ ok: false, reason: String(e?.message || e) }));
+          if (!reSend?.ok) {
+            reWait.cancel?.();
+            this._fail(phone, laneId, String(reSend?.reason || 'relogin send fail').slice(0, 40));
+            continue;
+          }
+          const reOtp = await reWait;
+          if (!reOtp?.ok) {
+            this._fail(phone, laneId, 'relogin OTP timeout');
+            continue;
+          }
+          const reVer = await this.toingClient.verifyOtp({
+            mobile: phone,
+            otp: reOtp.code,
+            isNew: true,
+            sid: reSend.sid,
+            tid: reSend.tid,
+            deviceId: reSend.deviceId,
+          }, {
+            preferredKey: reSend.key || activeOtpState.key || '',
+            shouldAbort: () => !this._running(),
+          }).catch((e) => ({ ok: false, reason: String(e?.message || e) }));
+          if (!reVer?.ok) {
+            this._fail(phone, laneId, String(reVer?.reason || 'relogin verify fail').slice(0, 40));
+            continue;
+          }
+          activeOtpState = reSend;
+          activeIsNew = true;
+        }
+
         // 7. export
         this._setStage(phone, E_STAGE.EXPORTING, '', mode);
         const exp = await this.toingClient.exportAccount(phone, {
-          otpState,
+          otpState: activeOtpState,
+          preferredKey: activeOtpState.key || '',
           shouldAbort: () => !this._running(),
         }).catch((err) => ({ ok: false, reason: String(err?.message || err) }));
 
@@ -507,7 +581,7 @@ export class OtpEngine {
         this.db.commitCompletedSignup({
           phone, slotId: -1,
           otpBot: `otp-engine:${mode}`,
-          isNew,
+          isNew: activeIsNew,
           exportObj: exp.exportObj,
           // File ka naam provider se — Blinkit se bana JSON blinkit-*.json
           fileName: `${this._providerTag()}-${phone}.json`,

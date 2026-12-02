@@ -90,7 +90,7 @@ export class ActiveNumbersHarvester {
     this.settleMs = Math.max(200, Number(settleMs) || 1_200);
     this._shouldAbort = shouldAbort;
     const svc = String(service || 'toing').toLowerCase();
-    this.service = (svc === 'blinkit' || svc === 'flipkart') ? svc : 'toing';
+    this.service = (svc === 'blinkit' || svc === 'flipkart' || svc === 'swiggy') ? svc : 'toing';
     this.abortRequested = false;
     this.lastSeenButtons = [];
     this.progress = { running: false, page: 0, totalPages: 0, fetched: 0, kept: 0, filtered: 0, done: false, error: '' };
