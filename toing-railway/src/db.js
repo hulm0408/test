@@ -952,7 +952,16 @@ export class ToingDb {
         mobile: normalizedExport.mobile,
         access_token: normalizedExport.token,
       }
-      : normalizedExport;
+      : provider === 'flipkart'
+        ? [{
+          at: String(exportObj?.at || normalizedExport.token || '').trim(),
+          rt: String(exportObj?.rt || '').trim(),
+          sn: String(exportObj?.sn || normalizedExport.sid || '').trim(),
+          secureToken: String(exportObj?.secureToken || '').trim(),
+          accountId: String(exportObj?.accountId || normalizedExport.customerId || '').trim(),
+          mobile: normalizedExport.mobile,
+        }]
+        : normalizedExport;
 
     const rawJson = JSON.stringify(fileJson, null, 2);
     const safeFileName = String(fileName || '').trim() || `toing-${cleanPhone}.json`;

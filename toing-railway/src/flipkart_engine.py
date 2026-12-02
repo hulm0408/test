@@ -80,6 +80,7 @@ class PhoneSession:
     state: str = "NOT_FOUND"
     mode: str = "signup"
     request_id: str = ""
+    session_data: dict = field(default_factory=dict)
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
 
@@ -310,6 +311,8 @@ class FlipkartEngine:
                         "otpRejected": any(w in reason.lower() for w in ("otp", "invalid", "expire", "incorrect")),
                         "reason": reason,
                     }
+                if isinstance(data.get("SESSION"), dict):
+                    sess.session_data = data.get("SESSION") or {}
                 return {"ok": True, "data": data}
 
             # Signup flow: 5/user/otp/verify -> 4/user/signUp
@@ -339,6 +342,10 @@ class FlipkartEngine:
                 reason = self._extract_error(d2, r2.status_code)
                 return {"ok": False, "status": r2.status_code, "reason": reason}
 
+            if isinstance(d2.get("SESSION"), dict):
+                sess.session_data = d2.get("SESSION") or {}
+            elif isinstance(d1.get("SESSION"), dict):
+                sess.session_data = d1.get("SESSION") or {}
             return {"ok": True, "data": d2}
         except Exception as e:
             return {"ok": False, "reason": str(e)[:180]}
@@ -349,7 +356,9 @@ class FlipkartEngine:
             return {"ok": False, "reason": "invalid mobile"}
         sess = self.sessions.pop(phone, None)
         cookie_map = {}
+        sdata = {}
         if sess:
+            sdata = sess.session_data if isinstance(sess.session_data, dict) else {}
             try:
                 for k, v in sess.client.cookies.items():
                     cookie_map[str(k)] = str(v)
@@ -359,26 +368,35 @@ class FlipkartEngine:
                 except Exception:
                     pass
 
-        cookie_str = "; ".join(f"{k}={v}" for k, v in cookie_map.items())
-        token = cookie_map.get("at") or cookie_map.get("T") or ""
-        sid = cookie_map.get("SN") or ""
-        tid = cookie_map.get("T") or ""
+        at = str(sdata.get("at") or cookie_map.get("at") or cookie_map.get("T") or "").strip()
+        rt = str(sdata.get("rt") or "").strip()
+        sn = str(sdata.get("sn") or cookie_map.get("SN") or "").strip()
+        secure_token = str(sdata.get("secureToken") or "").strip()
+        account_id = str(sdata.get("accountId") or "").strip()
+        first_name = str(sdata.get("firstName") or "").strip()
+        last_name = str(sdata.get("lastName") or "").strip()
+        full_name = f"{first_name} {last_name}".strip() or f"Flipkart {phone}"
+        tid = str(cookie_map.get("T") or "").strip()
 
-        if cookie_map:
+        if at or cookie_map:
             self.metrics["export_ok"] += 1
 
         return {
             "ok": True,
-            "fallback": not bool(cookie_map),
+            "fallback": not bool(at or cookie_map),
             "exportObj": {
                 "provider": "flipkart",
                 "mobile": phone,
-                "name": f"Flipkart {phone}",
-                "cookies": cookie_str,
-                "token": token,
-                "sid": sid,
+                "name": full_name,
+                "at": at,
+                "rt": rt,
+                "sn": sn,
+                "secureToken": secure_token,
+                "accountId": account_id,
+                "token": at,
+                "sid": sn,
                 "tid": tid,
-                "cookieMap": cookie_map,
+                "customerId": account_id,
             },
         }
 

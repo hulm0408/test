@@ -192,13 +192,14 @@ export class FlipkartClient {
 
   formatExportText(exportObj) {
     const o = exportObj || {};
-    return JSON.stringify({
+    return JSON.stringify([{
+      at: String(o.at || o.token || ''),
+      rt: String(o.rt || ''),
+      sn: String(o.sn || o.sid || ''),
+      secureToken: String(o.secureToken || ''),
+      accountId: String(o.accountId || o.customerId || ''),
       mobile: normPhone(o.mobile),
-      cookies: String(o.cookies || ''),
-      token: String(o.token || ''),
-      sid: String(o.sid || ''),
-      tid: String(o.tid || ''),
-    }, null, 2);
+    }], null, 2);
   }
 
   getStats() {
