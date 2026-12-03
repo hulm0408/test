@@ -115,7 +115,7 @@ test('Zepto: export array aaye to apna mobile pick hota hai', async () => {
 });
 
 test('Zepto: key missing par sendOtp saaf reason deta hai', async () => {
-  const client = new ZeptoClient({ accessKey: '', fetchImpl: async () => { throw new Error('no call'); } });
+  const client = new ZeptoClient({ accessKey: '', builtinKey: '', fetchImpl: async () => { throw new Error('no call'); } });
   const res = await client.sendOtp('9812345678');
   assert.equal(res.ok, false);
   assert.equal(res.keyInvalid, true);
@@ -123,7 +123,7 @@ test('Zepto: key missing par sendOtp saaf reason deta hai', async () => {
 });
 
 test('Zepto: validateKey key na ho to invalid batata hai', async () => {
-  const empty = new ZeptoClient({ accessKey: '' });
+  const empty = new ZeptoClient({ accessKey: '', builtinKey: '' });
   const bad = await empty.validateKey();
   assert.equal(bad.valid, false);
 
@@ -209,4 +209,76 @@ test('index.js: zepto client registry me register hai', () => {
   assert.match(src, /import \{ ZeptoClient \} from '\.\/zepto-client\.js'/);
   assert.match(src, /zepto: zeptoClient/);
   assert.match(src, /zeptoAccessKey/);
+});
+
+// ── 🛒 Asli Zepto panel card (owner ka bheja hua, 03-12-2026) ──────────────
+// Sender `JM-ZEPTOO-T` hai (double O), OTP **6-digit with leading zero**:
+// "OTP: 055902". Ye do cheezein pehle tooti thi:
+//   1. `zep too` — editDistance('zeptoo','zepto') = 1, par token check `zept`
+//      par hi ruk jata tha (ab bhi chalta hai, test se lock kar diya)
+//   2. leading-zero OTP: code ko kabhi Number() se parse nahi karna, warna
+//      "055902" -> 55902 (5 digit) ho jata
+const REAL_CARD = `━[ 📞 ʏᴏᴜʀ ɴᴜᴍʙᴇʀ ]━  
+────────────────────  
+  
+📞 ɴᴜᴍʙᴇʀ: +91 79723 04127  
+🟢 ꜱᴛᴀᴛᴜꜱ: ᴀᴄᴛɪᴠᴇ  
+📱 ᴅᴇᴠɪᴄᴇ: @RORINDIANRAT  
+  
+▪ ʟᴀꜱᴛ ꜱᴍꜱ  
+[JM-ZEPTOO-T] ▪ ᴏᴛᴘ: 055902  
+ᴛɪᴍᴇ: 03-12-2026 | 11:45 PM`;
+
+test('Zepto: asli panel card — sender JM-ZEPTOO-T + OTP 055902', () => {
+  assert.equal(isZeptoSender('JM-ZEPTOO-T'), true);
+  const parsed = parseOtpBotText(REAL_CARD);
+  assert.equal(parsed.phone, '7972304127');
+  assert.equal(parsed.code, '055902'); // leading zero bacha rahe
+  assert.equal(parsed.sender, 'JM-ZEPTOO-T');
+  assert.match(parsed.rawTime, /03-12-2026/);
+});
+
+test('Zepto: hub asli card se phone + otp dono nikaalta hai', async () => {
+  const hub = await import('../src/otp-hub.js');
+  assert.equal(hub.extractPhone(REAL_CARD), '7972304127');
+  assert.equal(hub.extractOtpCode(REAL_CARD), '055902');
+  // Spaced/dashed numbers bhi
+  assert.equal(hub.extractPhone('OTP 5363 for +91-62965-91407'), '6296591407');
+  assert.equal(hub.extractPhone('OTP 5363 for 62965 91407'), '6296591407');
+});
+
+test('Zepto: leading-zero 6-digit OTP valid hai (Number me convert nahi)', () => {
+  assert.equal(isValidOtpCode('055902', 'zepto'), true);
+  assert.equal(isValidOtpCode('055902', ''), true);
+  // string hi rehna chahiye — kabhi number banake 55902 na ho
+  const parsed = parseOtpBotText(REAL_CARD);
+  assert.equal(typeof parsed.code, 'string');
+  assert.equal(parsed.code.length, 6);
+});
+
+// ── Built-in default key ─────────────────────────────────────────────────
+test('Zepto: built-in key ZPT-BW9Z-PLMB-1H1W-9HSD default hai', async () => {
+  const cfg = await import('../src/config.js');
+  assert.equal(cfg.ZEPTO_DEFAULT_ACCESS_KEY, 'ZPT-BW9Z-PLMB-1H1W-9HSD');
+  assert.equal(cfg.loadConfig({}).zeptoAccessKey, 'ZPT-BW9Z-PLMB-1H1W-9HSD');
+  assert.equal(cfg.loadConfig({ ZEPTO_ACCESS_KEY: 'custom-key' }).zeptoAccessKey, 'custom-key');
+  // client bhi bina key diye isi default par chale
+  assert.equal(new ZeptoClient().accessKey, 'ZPT-BW9Z-PLMB-1H1W-9HSD');
+  assert.equal((await new ZeptoClient().validateKey()).valid, true);
+});
+
+test('Zepto: env key default ko override karti hai, aur client header me jaati hai', async () => {
+  const cfg = await import('../src/config.js');
+  const k = cfg.loadConfig({ ZEPTO_ACCESS_KEY: 'ZPT-OVERRIDE-0000' }).zeptoAccessKey;
+  assert.equal(k, 'ZPT-OVERRIDE-0000');
+  const { fetchImpl, calls } = fakeServer(() => ({ json: { sid: 's' } }));
+  const client = new ZeptoClient({ accessKey: k, fetchImpl });
+  await client.sendOtp('9812345699');
+  assert.equal(calls[0].headers['x-user-key'], 'ZPT-OVERRIDE-0000');
+});
+
+test('UI: Zepto built-in key ka state dikhta hai (set nahi, built-in)', () => {
+  const src = readFileSync(new URL('../src/bot-ui.js', import.meta.url), 'utf8');
+  assert.match(src, /ZEPTO_DEFAULT_ACCESS_KEY/, 'UI default key jaanti hai');
+  assert.match(src, /built-in default key use ho rahi hai/, 'built-in state text');
 });

@@ -11,7 +11,7 @@ import {
 import { verifyFirebaseSource } from './firebase-client.js';
 import { REPORT_FILE, REPORT_KEY, formatPresenceReport, parsePresenceReport } from './firebase-presence-report.js';
 import { readTextDocument } from './telegram-text-document.js';
-import { parseCsvList } from './config.js';
+import { parseCsvList, ZEPTO_DEFAULT_ACCESS_KEY } from './config.js';
 import { ActiveNumbersHarvester } from './harvest-runner.js';
 import { HarvestedOtpRunner } from './harvested-otp-runner.js';
 import { formatHarvestProgress } from './number-harvest.js';
@@ -70,7 +70,7 @@ export function registerBotUi({
   const keyCount = (name, snap, cfg) => {
     if (name === 'blinkit') return cfg?.blinkitAccessKey ? 1 : 1; // built-in default bhi key hai
     if (name === 'swiggy') return cfg?.swiggyAccessKey ? 1 : 0;
-    if (name === 'zepto') return cfg?.zeptoAccessKey ? 1 : 0;
+    if (name === 'zepto') return (cfg?.zeptoAccessKey || ZEPTO_DEFAULT_ACCESS_KEY) ? 1 : 0;
     return snap.toing?.keysCount ?? 0;
   };
 
@@ -821,8 +821,9 @@ export function registerBotUi({
       `   <code>${esc(maskKey(cfg.swiggyAccessKey))}</code>`,
       '',
       `🛒 <b>Zepto Pro</b>`,
-      `   <code>${esc(maskKey(cfg.zeptoAccessKey || ''))}</code>`,
-      cfg.zeptoAccessKey ? '' : '   <i>⚠️ key set nahi hai — OTP nahi jayega</i>',
+      `   <code>${esc(maskKey(cfg.zeptoAccessKey || ZEPTO_DEFAULT_ACCESS_KEY))}</code>`,
+      (cfg.zeptoAccessKey && cfg.zeptoAccessKey !== ZEPTO_DEFAULT_ACCESS_KEY)
+        ? '' : '   <i>built-in default key use ho rahi hai</i>',
       '',
       '<i>Neeche se provider chuno, phir key bhejo.</i>',
     ].filter((l) => l !== '');
@@ -1376,7 +1377,7 @@ export function registerBotUi({
           '   • API: <i>storelex.store/zzbot</i>',
           '   • Zepto API se OTP + session JSON',
           '   • Already registered = <b>DEFAULT SKIP</b> ⏭ (OTP bekar nahi jata)',
-          `   • Key: <code>${cfg.zeptoAccessKey ? 'set ✅' : '⚠️ set nahi hai'}</code>`,
+          `   • Key: <code>${cfg.zeptoAccessKey && cfg.zeptoAccessKey !== ZEPTO_DEFAULT_ACCESS_KEY ? 'set ✅' : 'built-in ✅'}</code>`,
           '',
           '📦 Numbers: <b>Firebase panels</b> · OTP: <b>Firebase stream</b>',
           '🧊 Cooldown: <b>Zepto ka apna alag</b>',
@@ -1444,7 +1445,10 @@ export function registerBotUi({
     if (target === 'blinkit' || target === 'zepto') {
       const client = providerList[target];
       const keyCheck = await client.validateKey?.().catch(() => null);
-      if (keyCheck && keyCheck.valid === false) {
+      // Built-in ZPT key hai to missing-key block nahi (Blinkit ke BLKP jaisa).
+      const builtinOk = target === 'zepto'
+        && (getRuntimeConfig().zeptoAccessKey || ZEPTO_DEFAULT_ACCESS_KEY);
+      if (keyCheck && keyCheck.valid === false && !builtinOk) {
         const isZ = target === 'zepto';
         await ctx.reply([
           isZ ? '❌ <b>Zepto key set nahi hai</b>' : '❌ <b>Blinkit key reject hui</b>',
@@ -2576,10 +2580,11 @@ export function registerBotUi({
   });
 
   bot.action('key_clear_zepto', async (ctx) => {
+    // Clear karne par built-in default wapas — Blinkit jaisa.
     db.setSetting('zeptoAccessKey', '');
     const client = providerList.zepto;
     if (client?.refreshKey) client.refreshKey();
-    await ctx.answerCbQuery('🗑 Zepto key cleared').catch(() => {});
+    await ctx.answerCbQuery('🗑 Zepto key cleared — built-in default wapas').catch(() => {});
     const { text, extra } = buildKeyPanel();
     await editOrReply(ctx, text, extra);
   });
