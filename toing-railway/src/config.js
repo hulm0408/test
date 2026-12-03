@@ -96,6 +96,7 @@ export function loadConfig(env = process.env) {
     // ── OTP provider ──────────────────────────────────────────────────────
     // 'toing'   = Toing API (default)
     // 'blinkit' = Blinkit Pro (storelex.store/webapp)
+    // 'zepto'   = Zepto Pro   (storelex.store/zzbot)
     // Registry me hone par engine/slots usi client par chalte hain.
     otpProvider: String(env.OTP_PROVIDER || 'toing').toLowerCase(),
     blinkitBaseUrl: env.BLINKIT_PRO_BASE_URL || 'https://storelex.store/webapp',
@@ -107,6 +108,9 @@ export function loadConfig(env = process.env) {
       || 'http://res-in-rotate:pgw-cf08083afe0928ca4f48fe2a41411331084aa209d757d454@gw.proxyrise.com:443'
     ),
     flipkartConcurrency: envInt(env, 'FLIPKART_CONCURRENCY', 16, 1, 64),
+    // 🛒 Zepto Pro — teesra provider, same pipeline.
+    zeptoBaseUrl: env.ZEPTO_PRO_BASE_URL || 'https://storelex.store/zzbot',
+    zeptoAccessKey: env.ZEPTO_ACCESS_KEY || '',
     firebaseConcurrency: envInt(env, 'FIREBASE_CONCURRENCY', 12, 1, 30),
     firebaseOtpTimeoutMs: envInt(env, 'FIREBASE_OTP_TIMEOUT_MS', 60_000, 15_000, 180_000),
     // ── BLITZ engine (batch OTP waiting) ──────────────────────────────────
