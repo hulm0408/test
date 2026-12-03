@@ -8,6 +8,7 @@ import {
   isKnownOtpSender,
   isValidOtpCode,
   otpLengthRange,
+  isForeignProviderSender,
   extractCodeNearSender,
   parseOtpBotText,
 } from '../src/otp-parser.js';
@@ -163,12 +164,12 @@ test('Zepto: already registered par sendOtp skip karta hai', async () => {
 });
 
 // ── OTP length policy ────────────────────────────────────────────────────
-test('Zepto: OTP length 4-6 hai', () => {
-  assert.deepEqual(otpLengthRange('zepto'), { min: 4, max: 6 });
-  assert.equal(isValidOtpCode('5363', 'zepto'), true);
+test('Zepto: OTP length 6 hai (asli card 055902)', () => {
+  assert.deepEqual(otpLengthRange('zepto'), { min: 6, max: 6 });
+  assert.equal(isValidOtpCode('055902', 'zepto'), true);
   assert.equal(isValidOtpCode('483920', 'zepto'), true);
+  assert.equal(isValidOtpCode('5363', 'zepto'), false); // Blinkit ka 4-digit
   assert.equal(isValidOtpCode('536', 'zepto'), false);
-  assert.equal(isValidOtpCode('2024', 'zepto'), false);
 });
 
 test('Zepto: sender detect hota hai (zepto / zpto typos)', () => {
@@ -281,4 +282,54 @@ test('UI: Zepto built-in key ka state dikhta hai (set nahi, built-in)', () => {
   const src = readFileSync(new URL('../src/bot-ui.js', import.meta.url), 'utf8');
   assert.match(src, /ZEPTO_DEFAULT_ACCESS_KEY/, 'UI default key jaanti hai');
   assert.match(src, /built-in default key use ho rahi hai/, 'built-in state text');
+});
+
+// ── 🚨 Prod regression (Railway log, 03-12-2026 18:30 UTC) ────────────────
+// Zepto ON tha, par Blinkit panel ka 4-digit card Zepto numbers par chala gaya:
+//   [Slot #3] ❌ DROP 9204765468 | verify_failed | OTP 0412 rejected
+// Wahi "OTP 0412" do alag numbers (9204765468, 9495000964) par dikha — matlab
+// ek hi Blinkit card Zepto flow me accept ho raha tha. Do root cause the:
+//   1. Zepto ka OTP length 4-6 tha -> Blinkit ka 4-digit OTP "valid" maan liya
+//   2. Sender provider ka filter hi nahi tha -> doosri service ka card chala
+
+test('Zepto: OTP sirf 6-digit (Blinkit ka 4-digit 0412 Zepto par reject)', () => {
+  assert.deepEqual(otpLengthRange('zepto'), { min: 6, max: 6 });
+  assert.equal(isValidOtpCode('055902', 'zepto'), true);
+  // 🚨 prod bug — ye kabhi valid nahi hona chahiye
+  assert.equal(isValidOtpCode('0412', 'zepto'), false);
+  // Blinkit par wahi code ab bhi valid hai (uska apna provider)
+  assert.equal(isValidOtpCode('0412', 'blinkit'), true);
+});
+
+test('Zepto: doosri service ka sender card is provider par reject hota hai', () => {
+  // Blinkit card Zepto flow me -> foreign
+  assert.equal(isForeignProviderSender('CP-blnkit-S', 'zepto'), true);
+  assert.equal(isForeignProviderSender('[CP-blnkit-S] ▪ OTP: 0412', 'zepto'), true);
+  // Zepto card Blinkit flow me -> foreign
+  assert.equal(isForeignProviderSender('JM-ZEPTOO-T', 'blinkit'), true);
+  // Apna brand -> allowed
+  assert.equal(isForeignProviderSender('JM-ZEPTOO-T', 'zepto'), false);
+  assert.equal(isForeignProviderSender('CP-blnkit-S', 'blinkit'), false);
+  assert.equal(isForeignProviderSender('AX-toing', 'toing'), false);
+  // Unknown sender -> block nahi (kai panel brand nahi likhte)
+  assert.equal(isForeignProviderSender('AX-123456-S', 'zepto'), false);
+  assert.equal(isForeignProviderSender('', 'zepto'), false);
+});
+
+test('Zepto: slot-client provider-aware candidate filter lagata hai', () => {
+  const src = readFileSync(new URL('../src/telegram-slot-client.js', import.meta.url), 'utf8');
+  assert.match(src, /isForeignProviderSender/, 'sender brand filter');
+  assert.match(src, /_readOtpCandidatesUnlocked\(phone, \{ forceFetch = false, provider = '' \} = \{\}\)/);
+  const worker = readFileSync(new URL('../src/slot-worker.js', import.meta.url), 'utf8');
+  assert.match(worker, /provider: this\._providerTag\(\)/, 'slot-worker provider pass kare');
+});
+
+test('Zepto: slot-worker verify fail par claim release karta hai', () => {
+  const src = readFileSync(new URL('../src/slot-worker.js', import.meta.url), 'utf8');
+  // verify_failed branch me releaseClaim hona chahiye
+  const idx = src.indexOf("reason: 'verify_failed'");
+  assert.ok(idx > 0);
+  const after = src.slice(idx, idx + 1400);
+  assert.match(after, /releaseClaim/, 'verify fail par claim chhoote');
+  assert.match(src, /isForeignProviderSender/);
 });

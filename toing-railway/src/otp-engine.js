@@ -14,6 +14,7 @@
 // liye na atke.
 
 import { OtpHub } from './otp-hub.js';
+import { isValidOtpCode } from './otp-parser.js';
 import { isDeadSourceError } from './firebase-source-health.js';
 
 export const E_STAGE = Object.freeze({
@@ -397,6 +398,8 @@ export class OtpEngine {
           deviceIds: [item.deviceId].filter(Boolean),
           timeoutMs: otpTimeoutMs,
           since: Date.now() - 5_000,
+          // Sirf active provider ka brand — doosri service ka OTP card nahi.
+          provider: this._providerTag(),
         });
         this.stats.waiting += 1;
         this._setStage(phone, E_STAGE.WAITING_OTP, 'waiting', mode);
@@ -460,6 +463,16 @@ export class OtpEngine {
 
         // 5. OTP ka intezaar — PUSH se aayega, polling nahi
         const otp = await waitPromise;
+        // OTP ki length provider ke hisaab se honi chahiye — Zepto/Toing 6,
+        // Blinkit 4-6. Galat length par verify bekar jata hai.
+        if (otp?.ok && !isValidOtpCode(otp.code, this._providerTag())) {
+          this.stats.otpTimeouts += 1;
+          console.warn(
+            `[OTP] ⚠️ ${phone}: code ${JSON.stringify(String(otp.code || ''))} provider=${this._providerTag()} ke length rule se match nahi — chhoda`,
+          );
+          this._fail(phone, laneId, 'otp length mismatch');
+          continue;
+        }
         if (!otp?.ok) {
           this.stats.otpTimeouts += 1;
           this._fail(phone, laneId, otp?.reason === 'timeout' ? 'OTP timeout' : 'no OTP');
@@ -503,6 +516,7 @@ export class OtpEngine {
             deviceIds: [item.deviceId].filter(Boolean),
             timeoutMs: otpTimeoutMs,
             shouldAbort: () => !this._running(),
+            provider: this._providerTag(),
           });
           const delStart = await this.toingClient.deleteStart(phone, {
             preferredKey: activeOtpState.key || '',
@@ -531,6 +545,7 @@ export class OtpEngine {
             deviceIds: [item.deviceId].filter(Boolean),
             timeoutMs: otpTimeoutMs,
             shouldAbort: () => !this._running(),
+            provider: this._providerTag(),
           });
           const reSend = await this.toingClient.sendOtp(phone, {
             preferredKey: activeOtpState.key || '',
