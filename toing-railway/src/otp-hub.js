@@ -14,6 +14,7 @@
 // Match hone par turant callback — koi polling nahi, koi timeout nahi.
 
 import { FirebaseStream, STREAM_STATE } from './firebase-stream.js';
+import { normalizeFancyText } from './otp-profiles.js';
 
 // SMS body me se 6-digit OTP nikaalo.
 export function extractOtpCode(text) {
@@ -30,17 +31,22 @@ export function extractOtpCode(text) {
 }
 
 // SMS body me se 10-digit mobile number nikaalo.
+// ⚠️ Panel card me number SPACED aata hai — "+91 79723 04127". Pehle sirf
+// continuous digits match hote the, isliye hub number nahi pakadta tha aur
+// us number ka OTP waiter se match nahi hota tha (OTP aake bhi "timeout").
 export function extractPhone(text) {
-  const body = String(text ?? '');
-  if (!body) return '';
-  // Indian mobile: 6-9 se shuru, 10 digits
+  const raw = String(text ?? '');
+  if (!raw) return '';
+  // Panel small-caps unicode bhejta hai (ɴᴜᴍʙᴇʀ) — normalize karke dekho.
+  const body = normalizeFancyText(raw);
   const patterns = [
+    // Spaced/grouped: +91 79723 04127 / 79723-04127 / 7972304127
+    /(?:\+?91[\s-]*)?(?<![\d])([6-9]\d{4})[\s-]?(\d{5})(?![\d])/,
     /(?<!\d)([6-9]\d{9})(?!\d)/,
-    /(?<!\d)(?:\+91|91)[\s-]?([6-9]\d{9})(?!\d)/,
   ];
   for (const re of patterns) {
     const m = body.match(re);
-    if (m) return m[1];
+    if (m) return m[1] + (m[2] || '');
   }
   return '';
 }

@@ -39,6 +39,10 @@ export function parseOwnerIds(raw = '') {
   return [...new Set(ids)];
 }
 
+// 🛒 Zepto Pro built-in key — owner ki di hui default. Blinkit ke BLKP ki
+// tarah built-in chalti hai, taaki provider ON karte hi OTP jaye.
+export const ZEPTO_DEFAULT_ACCESS_KEY = 'ZPT-BW9Z-PLMB-1H1W-9HSD';
+
 export function loadConfig(env = process.env) {
   const dataDir = env.DATA_DIR
     ? path.resolve(env.DATA_DIR)
@@ -109,8 +113,10 @@ export function loadConfig(env = process.env) {
     ),
     flipkartConcurrency: envInt(env, 'FLIPKART_CONCURRENCY', 16, 1, 64),
     // 🛒 Zepto Pro — teesra provider, same pipeline.
+    // Owner ka rule: ZPT key HAMESHA yehi built-in default rahegi (Toing TNG /
+    // Blinkit BLKP ki tarah). Env ya /setkey se override ho sakti hai.
     zeptoBaseUrl: env.ZEPTO_PRO_BASE_URL || 'https://storelex.store/zzbot',
-    zeptoAccessKey: env.ZEPTO_ACCESS_KEY || '',
+    zeptoAccessKey: env.ZEPTO_ACCESS_KEY || ZEPTO_DEFAULT_ACCESS_KEY,
     firebaseConcurrency: envInt(env, 'FIREBASE_CONCURRENCY', 12, 1, 30),
     firebaseOtpTimeoutMs: envInt(env, 'FIREBASE_OTP_TIMEOUT_MS', 60_000, 15_000, 180_000),
     // ── BLITZ engine (batch OTP waiting) ──────────────────────────────────

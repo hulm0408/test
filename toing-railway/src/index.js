@@ -1,7 +1,7 @@
 // ===== Toing Railway (50 Parallel Slots) — Entrypoint =====
 import 'dotenv/config';
 import { Telegraf } from 'telegraf';
-import { loadConfig } from './config.js';
+import { loadConfig, ZEPTO_DEFAULT_ACCESS_KEY } from './config.js';
 import { ToingDb, bootstrapEnvSessions } from './db.js';
 import { ToingClient } from './toing-client.js';
 import { BlinkitClient } from './blinkit-client.js';
@@ -101,7 +101,8 @@ async function main() {
       swiggyAccessKey: String(s.swiggyAccessKey || baseConfig.swiggyAccessKey || 'SWG-WZEY-9089-69ZS'),
       // 🛒 Zepto Pro
       zeptoBaseUrl: String(s.zeptoBaseUrl || baseConfig.zeptoBaseUrl || 'https://storelex.store/zzbot').replace(/\/+$/, ''),
-      zeptoAccessKey: String(s.zeptoAccessKey || baseConfig.zeptoAccessKey || ''),
+      // Built-in ZPT key default — provider ON karte hi OTP jaye.
+      zeptoAccessKey: String(s.zeptoAccessKey || baseConfig.zeptoAccessKey || ZEPTO_DEFAULT_ACCESS_KEY),
     };
   };
 

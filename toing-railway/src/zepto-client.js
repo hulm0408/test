@@ -29,8 +29,9 @@
 
 const DEFAULTS = {
   baseUrl: 'https://storelex.store/zzbot',
-  // Zepto ka apna key — Blinkit ka key yahan kaam nahi karta.
-  accessKey: '',
+  // 🛒 Owner ki di hui built-in ZPT key — Blinkit ke BLKP ki tarah. Provider
+  // ON karte hi OTP jaye; /setkey se override ho sakti hai.
+  accessKey: 'ZPT-BW9Z-PLMB-1H1W-9HSD',
 };
 
 const TRANSIENT_RE = /(expecting value|timed?\s*out|timeout|socket|econnreset|etimedout|enotfound|fetch failed|network|server\s*\d{3})/i;
@@ -91,6 +92,9 @@ export class ZeptoClient {
   constructor({
     baseUrl = DEFAULTS.baseUrl,
     accessKey = DEFAULTS.accessKey,
+    // Built-in ZPT key (Blinkit ke BLKP jaisa). `builtinKey: ''` se band kar
+    // sakte hain (tests + "key hi nahi chahiye" case).
+    builtinKey = DEFAULTS.accessKey,
     fetchImpl = null,
     logger = null,
     timeouts = {},
@@ -101,6 +105,7 @@ export class ZeptoClient {
     this.baseUrl = String(baseUrl || DEFAULTS.baseUrl).replace(/\/+$/, '');
     // Live key/baseUrl — panel se badalte hi agli request nayi key se.
     this._staticAccessKey = String(accessKey || '').trim();
+    this._builtinAccessKey = String(builtinKey ?? '').trim();
     this._getAccessKey = typeof getAccessKey === 'function' ? getAccessKey : null;
     this._getBaseUrl = typeof getBaseUrl === 'function' ? getBaseUrl : null;
     this.fetchImpl = fetchImpl || globalThis.fetch;
@@ -129,7 +134,7 @@ export class ZeptoClient {
     try {
       if (this._getAccessKey) k = String(this._getAccessKey() || '').trim();
     } catch { /* ignore */ }
-    return k || this._staticAccessKey || DEFAULTS.accessKey;
+    return k || this._staticAccessKey || this._builtinAccessKey;
   }
 
   _resolveBaseUrl() {
