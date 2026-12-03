@@ -7,6 +7,7 @@ import { ToingClient } from './toing-client.js';
 import { BlinkitClient } from './blinkit-client.js';
 import { FlipkartClient } from './flipkart-client.js';
 import { SwiggyClient } from './swiggy-client.js';
+import { ZeptoClient } from './zepto-client.js';
 import { SlotManager } from './slot-manager.js';
 import { OtpEngine } from './otp-engine.js';
 import { parseFirebaseSourceBulkInput, listPoolNumbers as fbListPoolNumbers } from './firebase-client.js';
@@ -98,6 +99,9 @@ async function main() {
       blinkitAccessKey: String(s.blinkitAccessKey || baseConfig.blinkitAccessKey || ''),
       swiggyBaseUrl: String(s.swiggyBaseUrl || baseConfig.swiggyBaseUrl || 'https://storelex.store/swiggy_web').replace(/\/+$/, ''),
       swiggyAccessKey: String(s.swiggyAccessKey || baseConfig.swiggyAccessKey || 'SWG-WZEY-9089-69ZS'),
+      // 🛒 Zepto Pro
+      zeptoBaseUrl: String(s.zeptoBaseUrl || baseConfig.zeptoBaseUrl || 'https://storelex.store/zzbot').replace(/\/+$/, ''),
+      zeptoAccessKey: String(s.zeptoAccessKey || baseConfig.zeptoAccessKey || ''),
     };
   };
 
@@ -132,11 +136,20 @@ async function main() {
     getAccessKey: () => getRuntimeConfig().swiggyAccessKey,
   });
 
+  // 2e. 🛒 Zepto Pro client — Toing/Blinkit ke bilkul same interface par.
+  const zeptoClient = new ZeptoClient({
+    baseUrl: getRuntimeConfig().zeptoBaseUrl,
+    accessKey: getRuntimeConfig().zeptoAccessKey,
+    getAccessKey: () => getRuntimeConfig().zeptoAccessKey,
+    getBaseUrl: () => getRuntimeConfig().zeptoBaseUrl,
+  });
+
   const providerRegistry = {
     toing: toingClient,
     blinkit: blinkitClient,
     flipkart: flipkartClient,
     swiggy: swiggyClient,
+    zepto: zeptoClient,
   };
 
   // Abhi kaun sa provider chal raha hai (runtime setting se).

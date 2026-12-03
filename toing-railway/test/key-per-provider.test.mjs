@@ -157,8 +157,11 @@ test('UI: key panel dono provider dikhata hai aur per-provider save karta hai', 
   assert.match(src, /saveProviderKey/, 'per-provider save helper');
   // Blinkit key alag setting me jaati hai
   assert.match(src, /setSetting\('blinkitAccessKey'/);
-  // /setkey provider arg leta hai
-  assert.match(src, /\(toing\|blinkit\)/, '/setkey provider arg parse kare');
+  // /setkey provider arg leta hai (teeno: toing / blinkit / zepto)
+  assert.match(src, /\(toing\|blinkit\|swiggy\|zepto\)/, '/setkey provider arg parse kare');
+  // 🛒 Zepto bhi teesra provider — key alag setting me, panel me button bhi
+  assert.match(src, /key_pick_zepto/, 'Zepto choose button');
+  assert.match(src, /setSetting\('zeptoAccessKey'/, 'Zepto key apni setting me jaye');
   // Key kabhi poora chat me wapas nahi
   assert.match(src, /maskKey/, 'key masked dikhni chahiye');
 });

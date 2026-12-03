@@ -21,10 +21,11 @@ import {
 // Cooldown har service ka alag — is column ki value yahi normalize karta hai.
 // `source` field (jo pehle 'toing_check' / 'swiggy_block' / 'engine' jaisa tha)
 // se bhi infer hota hai, taaki purane call sites bina change chalein.
-export const SERVICES = ['toing', 'blinkit', 'flipkart', 'swiggy'];
+export const SERVICES = ['toing', 'blinkit', 'flipkart', 'swiggy', 'zepto'];
 export function normalizeService(value) {
   const v = String(value || '').toLowerCase().trim();
   if (!v) return 'toing';
+  if (v === 'zepto' || v.startsWith('zepto') || v.includes('zepto') || v.includes('zzbot')) return 'zepto';
   if (v === 'blinkit' || v.startsWith('blinkit') || v.includes('blinkit')) return 'blinkit';
   if (v === 'flipkart' || v.startsWith('flipkart') || v.includes('flipkart')) return 'flipkart';
   if (v === 'swiggy' || v.startsWith('swiggy') || v.includes('swiggy')) return 'swiggy';
@@ -932,7 +933,11 @@ export class ToingDb {
     const cleanPhone = normalizePhone10(phone || exportObj?.mobile);
     if (!cleanPhone) throw new Error('commitCompletedSignup requires valid 10-digit phone');
 
-    const provider = String(exportObj?.provider || 'toing').toLowerCase();
+    // Provider ka naam exportObj se; na ho to active provider settings se.
+    let provider = String(exportObj?.provider || '').toLowerCase();
+    if (!provider) {
+      try { provider = String(this.getSetting?.('otpProvider') || 'toing').toLowerCase(); } catch { provider = 'toing'; }
+    }
     const normalizedExport = {
       mobile: cleanPhone,
       name: String(exportObj?.name || '').trim(),
@@ -948,7 +953,8 @@ export class ToingDb {
     //   { "mobile": "6296591407", "access_token": "v2::bbdfe733-..." }
     // Faltu fields (sid/tid/name/empty) nahi — bilkul do keys.
     // Toing file apne purane shape me hi rehti hai (uska importer wahi padhta hai).
-    const fileJson = provider === 'blinkit'
+    // Zepto bhi owner ke fix shape par — Blinkit jaisa hi do-key file.
+    const fileJson = (provider === 'blinkit' || provider === 'zepto')
       ? {
         mobile: normalizedExport.mobile,
         access_token: normalizedExport.token,

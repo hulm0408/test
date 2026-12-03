@@ -21,7 +21,10 @@ function freshDb() {
 test('normalizeService: source strings se service infer hoti hai', () => {
   assert.equal(normalizeService('toing'), 'toing');
   assert.equal(normalizeService('toing_check'), 'toing');
-  assert.equal(normalizeService('swiggy_block'), 'toing');
+  // Swiggy ka apna provider hai — 'swiggy' string ab usi par jaati hai.
+  assert.equal(normalizeService('swiggy_block'), 'swiggy');
+  assert.equal(normalizeService('SWG_send'), 'toing'); // swg = purana toing tag
+  assert.equal(normalizeService('zepto'), 'zepto');   // 🛒 Zepto teesra provider
   assert.equal(normalizeService('blinkit'), 'blinkit');
   assert.equal(normalizeService('BLINKIT_SEND_OTP'), 'blinkit');
   assert.equal(normalizeService(''), 'toing');       // safe default

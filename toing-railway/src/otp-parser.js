@@ -136,21 +136,30 @@ export function isToingSender(value = '') {
   return false;
 }
 
+export function isZeptoSender(value = '') {
+  for (const token of senderTokens(value)) {
+    if (token.includes('zept') || token.includes('zpto') || token.includes('zpto')) return true;
+    if (token.length >= 4 && token.length <= 10 && editDistance(token, 'zepto') <= 2) return true;
+  }
+  return false;
+}
+
 export function isKnownOtpSender(value = '') {
-  return isToingSender(value) || isBlinkitSender(value);
+  return isToingSender(value) || isBlinkitSender(value) || isZeptoSender(value);
 }
 
 // Provider ka OTP kitne digit ka hota hai.
 //   toing / swiggy -> 6 (fixed)
 //   blinkit        -> 4-6
+//   zepto          -> 4-6 (Blinkit jaisa hi — 4 digit OTP real hain)
 // ⚠️ Ye check kabhi bhi hardcoded `^\d{6}$` nahi hona chahiye — slot-worker me
 // wahi tha aur Blinkit ke valid 4-digit OTP ko "timeout" maan ke number 10m
 // cooldown par daal deta tha (bot ne 2.3s me "OTP nahi aaya" bol diya, jabki
 // OTP aa chuka tha).
 export function otpLengthRange(provider = '') {
-  return normalizeFancyText(String(provider || '')).toLowerCase().includes('blinkit')
-    ? { min: 4, max: 6 }
-    : { min: 6, max: 6 };
+  const p = normalizeFancyText(String(provider || '')).toLowerCase();
+  if (p.includes('blinkit') || p.includes('zepto')) return { min: 4, max: 6 };
+  return { min: 6, max: 6 };
 }
 
 export function isValidOtpCode(code, provider = '') {
@@ -167,12 +176,14 @@ const isYearLike = (digits = '') => /^(?:19|20)\d{2}$/.test(String(digits));
 // Sender ke hisaab se OTP ki length:
 //   Toing / Swiggy -> 6 digit (fixed)
 //   Blinkit        -> 4-6 digit (owner ke real SMS 4 digit ke hain: "OTP: 5363")
+//   Zepto          -> 4-6 digit (Blinkit jaisa hi)
 //   unknown        -> 4-8 (sirf keyword ke paas, warna false positive)
 export function extractCodeNearSender(text = '', sender = '') {
   const src = normalizeFancyText(String(text || ''));
   if (!src) return '';
-  const blinkit = isBlinkitSender(sender);
-  const range = blinkit ? '{4,6}' : '{6}';
+  const shortForm = isBlinkitSender(sender) || isZeptoSender(sender);
+  const blinkit = shortForm; // backward-compatible local name
+  const range = shortForm ? '{4,6}' : '{6}';
   // Grouped digits seedha capture karo. Pehle `(?:\d[\s-]?){n}` se trailing
   // space bhi capture ho jata tha -> "483920 " ki length 7 -> reject.
   const re = new RegExp(
@@ -194,10 +205,10 @@ function extractSixDigitCode(text = '', sender = '') {
   const near = extractCodeNearSender(src, sender);
   if (near) return near;
 
-  const blinkit = isBlinkitSender(sender);
+  const blinkit = isBlinkitSender(sender) || isZeptoSender(sender);
   const len = blinkit ? '{4,6}' : '{6}';
-  const m = src.match(new RegExp(`(?:swiggy|swgtns|toing|blinkit|blnkit)[\\s\\S]{0,80}?\\b(\\d${len})\\b`, 'i'))
-    || src.match(new RegExp(`\\b(\\d${len})\\b[\\s\\S]{0,60}?(?:swiggy|swgtns|toing|blinkit|blnkit|otp|verification|login)`, 'i'));
+  const m = src.match(new RegExp(`(?:swiggy|swgtns|toing|blinkit|blnkit|zepto)[\\s\\S]{0,80}?"\\b(\\d${len})\\b`, 'i'))
+    || src.match(new RegExp(`\\b(\\d${len})\\b[\\s\\S]{0,60}?(?:swiggy|swgtns|toing|blinkit|blnkit|zepto|otp|verification|login)`, 'i'));
   if (m && !isYearLike(m[1])) return m[1];
   return '';
 }

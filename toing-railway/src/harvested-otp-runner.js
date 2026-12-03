@@ -55,7 +55,8 @@ export class HarvestedOtpRunner {
     this.settleMs = Math.max(200, Number(settleMs) || 1_200);
     this._shouldAbort = shouldAbort;
     const svc = String(service || 'toing').toLowerCase();
-    this.service = (svc === 'blinkit' || svc === 'flipkart' || svc === 'swiggy') ? svc : 'toing';
+    this.service = (svc === 'blinkit' || svc === 'flipkart' || svc === 'swiggy' || svc === 'zepto')
+      ? svc : 'toing';
     this.abortRequested = false;
     this.stats = { tried: 0, succeeded: 0, timedOut: 0, failed: 0, skipped: 0 };
   }

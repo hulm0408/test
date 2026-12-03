@@ -51,11 +51,27 @@ export function registerBotUi({
       return String(getRuntimeConfig().otpProvider || 'toing').toLowerCase();
     } catch { return 'toing'; }
   };
+  // Har provider ka apna label — har service alag pehchani jaye.
   const providerLabel = (name = activeName()) => {
     if (name === 'blinkit') return '⚡ Blinkit Pro';
     if (name === 'flipkart') return '🛒 Flipkart';
     if (name === 'swiggy') return '🍔 Swiggy';
+    if (name === 'zepto') return '🛒 Zepto Pro';
     return '🌐 Toing';
+  };
+  // Dashboard/settings ki "key" line — sirf active provider ka zikr.
+  const keyLabel = (name = activeName()) => {
+    if (name === 'blinkit') return 'Blinkit Key';
+    if (name === 'flipkart') return 'Flipkart';
+    if (name === 'swiggy') return 'Swiggy Key';
+    if (name === 'zepto') return 'Zepto Key';
+    return 'Toing Keys';
+  };
+  const keyCount = (name, snap, cfg) => {
+    if (name === 'blinkit') return cfg?.blinkitAccessKey ? 1 : 1; // built-in default bhi key hai
+    if (name === 'swiggy') return cfg?.swiggyAccessKey ? 1 : 0;
+    if (name === 'zepto') return cfg?.zeptoAccessKey ? 1 : 0;
+    return snap.toing?.keysCount ?? 0;
   };
 
   // Key mask — poora key kabhi chat me wapas nahi.
@@ -197,7 +213,7 @@ export function registerBotUi({
         `⚡ <b>FB Lanes:</b> <code>${fbSnap.activeLanes}/${cfg.firebaseConcurrency}</code> · <b>FB OTP Timeout:</b> <code>${Math.round(cfg.firebaseOtpTimeoutMs / 1000)}s</code>`,
         fbStageLine ? `🔄 <b>Stages:</b> <code>${esc(fbStageLine)}</code>` : '',
         `📤 <b>Delivery Queue:</b> <code>${d.pending}</code> pending · <code>${d.sent}</code> sent · <code>${d.failed}</code> failed`,
-        `🔑 <b>${activeName() === 'blinkit' ? 'Blinkit Key' : 'Toing Keys'}:</b> <code>${snap.toing?.keysCount ?? 0}</code> · <b>HTTP Gate:</b> <code>${snap.toing?.semaphore?.active ?? 0}/${snap.toing?.semaphore?.limit ?? 0}</code> (429: ${snap.toing?.rateLimited429 ?? 0})`,
+        `🔑 <b>${keyLabel()}:</b> <code>${keyCount(activeName(), snap, cfg)}</code> · <b>HTTP Gate:</b> <code>${snap.toing?.semaphore?.active ?? 0}/${snap.toing?.semaphore?.limit ?? 0}</code> (429: ${snap.toing?.rateLimited429 ?? 0})`,
       ].filter(Boolean)
       : [
         `🌐 <b>TOING PRO — 50-SLOT CLUSTER</b>  [${rateStatus}]`,
@@ -210,7 +226,7 @@ export function registerBotUi({
         `👥 <b>Slots:</b> <code>${snap.totalSlots}/${cfg.maxSlots}</code>  (🟢 ${snap.readyCount} live · ⏳ ${snap.cooldownCount} cool · ⛔ ${snap.deadCount} dead · ⚪ ${snap.disabledCount} off)`,
         tgStageLine ? `🔄 <b>Stages:</b> <code>${esc(tgStageLine)}</code>` : '',
         `📤 <b>Delivery Queue:</b> <code>${d.pending}</code> pending · <code>${d.sent}</code> sent · <code>${d.failed}</code> failed`,
-        `🔑 <b>${activeName() === 'blinkit' ? 'Blinkit Key' : 'Toing Keys'}:</b> <code>${snap.toing?.keysCount ?? 0}</code> · <b>HTTP Gate:</b> <code>${snap.toing?.semaphore?.active ?? 0}/${snap.toing?.semaphore?.limit ?? 0}</code> (429: ${snap.toing?.rateLimited429 ?? 0})`,
+        `🔑 <b>${keyLabel()}:</b> <code>${keyCount(activeName(), snap, cfg)}</code> · <b>HTTP Gate:</b> <code>${snap.toing?.semaphore?.active ?? 0}/${snap.toing?.semaphore?.limit ?? 0}</code> (429: ${snap.toing?.rateLimited429 ?? 0})`,
         `🤖 <b>OTP Bot:</b> <code>${esc(cfg.defaultOtpBot)}</code> · <b>OTP Timeout:</b> <code>${Math.round(cfg.otpTimeoutMs / 1000)}s</code> · <b>Filter:</b> <code>${cfg.skipRegistered === true ? 'Fresh Only' : 'All Numbers ✅'}</code>`,
         `🔥 <b>Firebase Fresh-Only Mode:</b> <code>OFF</code> (${fbSnap.health.total} saved databases)`,
         presenceLine,
@@ -712,7 +728,10 @@ export function registerBotUi({
       `🔁 Auto-Failover & Pool Rotate: <b>${cfg.autoFailoverBots ? `ON (every ${cfg.poolRotateThreshold || 12} skips)` : 'OFF'}</b>`,
       `⏱ OTP Fast-Fail Timeout: <code>${Math.round(cfg.otpTimeoutMs / 1000)}s</code> (FB: <code>${Math.round(cfg.firebaseOtpTimeoutMs / 1000)}s</code>)`,
       `🚦 Toing HTTP Concurrency: <code>${cfg.toingHttpConcurrency}</code>`,
-      `🔑 API Keys — ${activeName() === 'blinkit' ? 'Blinkit' : 'Toing'}: <code>${esc(activeName() === 'blinkit' ? maskKey(cfg.blinkitAccessKey) : maskedKeys)}</code>`,
+      `🔑 API Keys — ${activeName() === 'blinkit' ? 'Blinkit' : (activeName() === 'zepto' ? 'Zepto' : 'Toing')}: <code>${esc(
+        activeName() === 'blinkit' ? maskKey(cfg.blinkitAccessKey)
+          : (activeName() === 'zepto' ? maskKey(cfg.zeptoAccessKey || '') : maskedKeys),
+      )}</code>`,
       `📤 Delivery Chat: <code>${esc(cfg.deliveryChatId || cfg.primaryOwnerId || 'owner DM')}</code>`,
       `🔄 Auto-Resume on Restart: <b>${cfg.autoResume ? 'ON' : 'OFF'}</b>`,
       ``,
@@ -724,8 +743,8 @@ export function registerBotUi({
       `• <code>/cooldowns</code> — Cooldown breakdown &amp; clear controls`,
       `• <code>/logs</code> — Har number ka skip/drop/success exact reason dekho`,
       `• <code>/spreadbots</code> — Saare slots ko 3 OTP bots me equally spread karo`,
-      `• <code>/setkey</code> — 🔑 <b>API Keys</b> panel (Toing / Blinkit choos ke key set karo)`,
-      `• <code>/setkey blinkit BLKP-...</code> — Blinkit key direct | <code>/setkey toing TNG-...</code> — Toing`,
+      `• <code>/setkey</code> — 🔑 <b>API Keys</b> panel (Toing / Blinkit / Zepto choos ke key set karo)`,
+      `• <code>/setkey blinkit BLKP-...</code> · <code>/setkey zepto ZPT-...</code> · <code>/setkey toing TNG-...</code>`,
       `• <code>/session 9876543210</code> — Fetch saved .json by phone`,
       `• <code>/retry_deliveries</code> — Retry any failed file deliveries`,
     ];
@@ -801,6 +820,10 @@ export function registerBotUi({
       `🍔 <b>Swiggy</b>`,
       `   <code>${esc(maskKey(cfg.swiggyAccessKey))}</code>`,
       '',
+      `🛒 <b>Zepto Pro</b>`,
+      `   <code>${esc(maskKey(cfg.zeptoAccessKey || ''))}</code>`,
+      cfg.zeptoAccessKey ? '' : '   <i>⚠️ key set nahi hai — OTP nahi jayega</i>',
+      '',
       '<i>Neeche se provider chuno, phir key bhejo.</i>',
     ].filter((l) => l !== '');
 
@@ -811,9 +834,11 @@ export function registerBotUi({
       ],
       [
         Markup.button.callback('🍔 Set Swiggy Key', 'key_pick_swiggy'),
-        Markup.button.callback('🗑 Clear Blinkit Key', 'key_clear_blinkit'),
+        Markup.button.callback('🛒 Set Zepto Key', 'key_pick_zepto'),
       ],
       [
+        Markup.button.callback('🗑 Clear Blinkit Key', 'key_clear_blinkit'),
+        Markup.button.callback('🗑 Clear Zepto Key', 'key_clear_zepto'),
         Markup.button.callback('🔄 Refresh', 'act_keys_panel'),
       ],
       [Markup.button.callback('⚙️ Settings', 'act_settings'), Markup.button.callback('🏠 Dashboard', 'act_dash')],
@@ -825,13 +850,18 @@ export function registerBotUi({
   // provider chunne ke baad key ka intezaar — provider chatMode me yaad rehta hai
   async function promptForKey(ctx, provider) {
     const raw = String(provider || '').toLowerCase();
-    const svc = raw === 'blinkit' ? 'blinkit' : (raw === 'swiggy' ? 'swiggy' : 'toing');
+    const svc = ['blinkit', 'swiggy', 'zepto'].includes(raw) ? raw : 'toing';
     chatModes.set(String(ctx.chat.id), { type: 'setkey', provider: svc });
-    const hint = svc === 'blinkit'
-      ? 'Blinkit key <code>BLKP-XXXX-XXXX-XXXX-XXXX</code> jaisi hoti hai.\nBhoolo mat: Blinkit key <b>sirf Blinkit</b> par save hogi.'
-      : svc === 'swiggy'
-        ? 'Koi bhi Swiggy key bhejo (e.g. <code>SWG-XXXX-XXXX-XXXX</code>).\nYe key <b>sirf Swiggy</b> par save hogi (turant live lagu).'
-        : 'Toing key <code>TNG-XXXX-XXXX-XXXX</code> jaisi hoti hai (multiple ho to comma se).\nYe key <b>sirf Toing</b> par save hogi.';
+    let hint;
+    if (svc === 'blinkit') {
+      hint = 'Blinkit key <code>BLKP-XXXX-XXXX-XXXX-XXXX</code> jaisi hoti hai.\nBhoolo mat: Blinkit key <b>sirf Blinkit</b> par save hogi.';
+    } else if (svc === 'swiggy') {
+      hint = 'Koi bhi Swiggy key bhejo (e.g. <code>SWG-XXXX-XXXX-XXXX</code>).\nYe key <b>sirf Swiggy</b> par save hogi (turant live lagu).';
+    } else if (svc === 'zepto') {
+      hint = 'Zepto (zzbot) key <code>ZPT-XXXX-XXXX-XXXX-XXXX</code> jaisi hoti hai.\nYe key <b>sirf Zepto</b> par save hogi.';
+    } else {
+      hint = 'Toing key <code>TNG-XXXX-XXXX-XXXX</code> jaisi hoti hai (multiple ho to comma se).\nYe key <b>sirf Toing</b> par save hogi.';
+    }
     await ctx.reply([
       `🔑 <b>${providerLabel(svc)} key bhejo</b>`,
       '',
@@ -844,9 +874,20 @@ export function registerBotUi({
   // Key save — sirf chuni hui service par.
   function saveProviderKey(provider, rawText) {
     const raw = String(provider || '').toLowerCase();
-    const svc = raw === 'blinkit' ? 'blinkit' : (raw === 'swiggy' ? 'swiggy' : 'toing');
+    const svc = ['blinkit', 'swiggy', 'zepto'].includes(raw) ? raw : 'toing';
     const keys = parseCsvList(rawText);
     if (!keys.length) return { ok: false, reason: 'no_key', service: svc };
+
+    if (svc === 'zepto') {
+      // Zepto single key — yaad rakho: Zepto ki key SIRF Zepto par.
+      const key = keys[0];
+      if (!/^[A-Za-z0-9][A-Za-z0-9_-]{5,127}$/.test(key)) {
+        return { ok: false, reason: 'bad_format', service: svc, key };
+      }
+      db.setSetting('zeptoAccessKey', key);
+      try { providerList.zepto?.refreshKey?.(); } catch { /* ignore */ }
+      return { ok: true, service: svc, count: 1, key };
+    }
 
     if (svc === 'blinkit') {
       // Blinkit single key — purani key replace hoti hai.
@@ -861,6 +902,7 @@ export function registerBotUi({
     if (svc === 'swiggy') {
       const key = keys[0];
       db.setSetting('swiggyAccessKey', key);
+      try { providerList.swiggy?.refreshKey?.(); } catch { /* ignore */ }
       return { ok: true, service: svc, count: 1, key };
     }
 
@@ -942,7 +984,7 @@ export function registerBotUi({
 
     lines.push(
       snap.running ? '🟢 <b>RUNNING</b>' : '⚪️ <b>STOPPED</b>',
-      `🔀 Provider: <b>${providerLabel()}</b>${activeName() === 'blinkit' ? ' · ⏭ already-registered skip ON' : ' · 🔑 already-registered login'}`,
+      `🔀 Provider: <b>${providerLabel()}</b>${activeName() === 'toing' ? ' · 🔑 already-registered login' : ' · ⏭ already-registered skip ON'}`,
       `🎯 <b>${snap.perMinute}/min</b> · 🕐 ${snap.elapsedSec}s · 📥 stock ${snap.stock}`,
       `✅ <b>JSON: ${st.exported}</b> (🆕 ${st.fresh} new · 🔑 ${st.login} login)`,
       '',
@@ -1314,8 +1356,7 @@ export function registerBotUi({
     const cur = activeName();
     const cfg = getRuntimeConfig();
     // Sirf ACTIVE provider ka detail — doosri service ka zikr nahi.
-    const lines = cur === 'blinkit'
-      ? [
+    const lines = cur === 'blinkit' ? [
         '🔀 <b>OTP PROVIDER</b>',
         '',
         '⚡ <b>Blinkit Pro</b> — active ✅',
@@ -1327,6 +1368,19 @@ export function registerBotUi({
         '📦 Numbers: <b>Firebase panels</b> · OTP: <b>Firebase stream</b>',
         '🧊 Cooldown: <b>Blinkit ka apna alag</b>',
       ]
+      : cur === 'zepto'
+        ? [
+          '🔀 <b>OTP PROVIDER</b>',
+          '',
+          '🛒 <b>Zepto Pro</b> — active ✅',
+          '   • API: <i>storelex.store/zzbot</i>',
+          '   • Zepto API se OTP + session JSON',
+          '   • Already registered = <b>DEFAULT SKIP</b> ⏭ (OTP bekar nahi jata)',
+          `   • Key: <code>${cfg.zeptoAccessKey ? 'set ✅' : '⚠️ set nahi hai'}</code>`,
+          '',
+          '📦 Numbers: <b>Firebase panels</b> · OTP: <b>Firebase stream</b>',
+          '🧊 Cooldown: <b>Zepto ka apna alag</b>',
+        ]
       : cur === 'flipkart'
         ? [
           '🔀 <b>OTP PROVIDER</b>',
@@ -1367,6 +1421,7 @@ export function registerBotUi({
     if (cur !== 'blinkit') buttons.push([Markup.button.callback('⚡ Use Blinkit Pro', 'provider_set_blinkit')]);
     if (cur !== 'flipkart') buttons.push([Markup.button.callback('🛒 Use Flipkart (Python)', 'provider_set_flipkart')]);
     if (cur !== 'swiggy') buttons.push([Markup.button.callback('🍔 Use Swiggy', 'provider_set_swiggy')]);
+    if (cur !== 'zepto') buttons.push([Markup.button.callback('🛒 Use Zepto Pro', 'provider_set_zepto')]);
     buttons.push([Markup.button.callback('🔄 Refresh', 'provider_panel')]);
     buttons.push([Markup.button.callback('🏠 Dashboard', 'act_dash')]);
 
@@ -1384,16 +1439,20 @@ export function registerBotUi({
       return false;
     }
 
-    // Blinkit chunte hi key ek baar check — galat key par OTP bekar jate hain.
-    if (target === 'blinkit') {
-      const client = providerList.blinkit;
+    // Blinkit/Zepto chunte hi key ek baar check — galat/missing key par OTP
+    // bekar jate hain, isliye pehle hi saaf bata do.
+    if (target === 'blinkit' || target === 'zepto') {
+      const client = providerList[target];
       const keyCheck = await client.validateKey?.().catch(() => null);
       if (keyCheck && keyCheck.valid === false) {
+        const isZ = target === 'zepto';
         await ctx.reply([
-          '❌ <b>Blinkit key reject hui</b>',
+          isZ ? '❌ <b>Zepto key set nahi hai</b>' : '❌ <b>Blinkit key reject hui</b>',
           `<code>${esc(keyCheck.reason || 'validate_key fail')}</code>`,
           '',
-          'Settings me sahi <code>BLKP-...</code> key set karo.',
+          isZ
+            ? 'Pehle <code>/setkey zepto ZPT-...</code> se key set karo (ya /setkey panel).'
+            : 'Settings me sahi <code>BLKP-...</code> key set karo.',
         ].join('\n'), { parse_mode: 'HTML' }).catch(() => {});
         return false;
       }
@@ -1418,14 +1477,18 @@ export function registerBotUi({
           ? '🛒 Ab Flipkart (Fast Python) IDs banengi.'
           : target === 'swiggy'
             ? '🍔 Ab Swiggy IDs banengi (already-reg par login → delete OTP → fresh login).'
-            : '🌐 Ab Toing se JSON banenge.',
+            : target === 'zepto'
+              ? '🛒 Ab Zepto IDs banengi.'
+              : '🌐 Ab Toing se JSON banenge.',
       target === 'blinkit'
         ? '⏭ Already registered number <b>default skip</b> hoga (OTP nahi bhejega).'
         : target === 'flipkart'
           ? '🔍 Pre-check se fresh aur registered dono handle honge (cooldown alag).'
           : target === 'swiggy'
             ? '🔄 Already registered number delete karke usi par fresh login hoga.'
-            : '🔑 Already registered number login mode me chalega.',
+            : target === 'zepto'
+              ? '⏭ Already registered number <b>default skip</b> hoga (OTP nahi bhejega).'
+              : '🔑 Already registered number login mode me chalega.',
       '',
       '📊 <code>/engine</code> — dono pipelines live',
     ].join('\n'), { parse_mode: 'HTML' }).catch(() => {});
@@ -1447,7 +1510,9 @@ export function registerBotUi({
   // Panel edit fail ho (purana message delete ho gaya / 48h limit) to naya reply —
   // warna user ko lagta hai click ne kuch kiya hi nahi.
   async function applyProvider(ctx, target) {
-    const toastLabel = target === 'blinkit' ? '⚡ Blinkit' : (target === 'flipkart' ? '🛒 Flipkart' : (target === 'swiggy' ? '🍔 Swiggy' : '🌐 Toing'));
+    const toastLabel = target === 'blinkit' ? '⚡ Blinkit'
+      : (target === 'flipkart' ? '🛒 Flipkart'
+        : (target === 'swiggy' ? '🍔 Swiggy' : (target === 'zepto' ? '🛒 Zepto' : '🌐 Toing')));
     await ctx.answerCbQuery(toastLabel).catch(() => {});
     const ok = await setProvider(ctx, target);
     if (!ok) return;
@@ -1462,6 +1527,7 @@ export function registerBotUi({
   bot.action('provider_set_blinkit', (ctx) => applyProvider(ctx, 'blinkit'));
   bot.action('provider_set_flipkart', (ctx) => applyProvider(ctx, 'flipkart'));
   bot.action('provider_set_swiggy', (ctx) => applyProvider(ctx, 'swiggy'));
+  bot.action('provider_set_zepto', (ctx) => applyProvider(ctx, 'zepto'));
 
   bot.command(['engine', 'factory', 'reg', 'register', 'otp'], async (ctx) => {
     const { text, extra } = buildEnginePanel();
@@ -1703,8 +1769,9 @@ export function registerBotUi({
       await ctx.reply(text, extra);
       return;
     }
-    // "blinkit BLKP-..." / "toing TNG-..." / "swiggy SWG-..." / "SWG-..." (active par)
-    const m = raw.match(/^(toing|blinkit|swiggy)\s+(.+)$/i);
+    // "blinkit BLKP-..." / "toing TNG-..." / "swiggy SWG-..." / "zepto ZPT-..."
+    // Provider na do to ACTIVE provider par.
+    const m = raw.match(/^(toing|blinkit|swiggy|zepto)\s+(.+)$/i);
     const explicit = m ? m[1].toLowerCase() : '';
     const payload = m ? m[2] : raw;
     const svc = explicit || activeName();
@@ -1712,11 +1779,14 @@ export function registerBotUi({
     const res = saveProviderKey(svc, payload);
     if (!res.ok) {
       if (res.reason === 'bad_format') {
+        const isZ = res.service === 'zepto';
         await ctx.reply([
-          '❌ <b>Blinkit key ka format galat hai</b>',
+          `❌ <b>${isZ ? 'Zepto' : 'Blinkit'} key ka format galat hai</b>`,
           `<code>${esc(res.key || '')}</code>`,
           '',
-          'Sahi format: <code>BLKP-XXXX-XXXX-XXXX-XXXX</code>',
+          isZ
+            ? 'Sahi format: <code>ZPT-XXXX-XXXX-XXXX-XXXX</code> (6–128 chars, bina space)'
+            : 'Sahi format: <code>BLKP-XXXX-XXXX-XXXX-XXXX</code>',
         ].join('\n'), { parse_mode: 'HTML' });
         return;
       }
@@ -1727,9 +1797,9 @@ export function registerBotUi({
       `🔑 ${providerLabel(res.service)} — <b>${res.count}</b> key saved ✅`,
       `<code>${esc(maskKey(res.key))}</code>`,
       '',
-      res.service === 'blinkit'
-        ? 'Ab agli request se yahi key use hogi (live, restart nahi).'
-        : 'Round-robin active — turant lagu.',
+      res.service === 'toing'
+        ? 'Round-robin active — turant lagu.'
+        : 'Ab agli request se yahi key use hogi (live, restart nahi).',
     ].join('\n'), { parse_mode: 'HTML' });
   });
 
@@ -2500,6 +2570,20 @@ export function registerBotUi({
     await promptForKey(ctx, 'swiggy');
   });
 
+  bot.action('key_pick_zepto', async (ctx) => {
+    await ctx.answerCbQuery('🛒 Zepto key').catch(() => {});
+    await promptForKey(ctx, 'zepto');
+  });
+
+  bot.action('key_clear_zepto', async (ctx) => {
+    db.setSetting('zeptoAccessKey', '');
+    const client = providerList.zepto;
+    if (client?.refreshKey) client.refreshKey();
+    await ctx.answerCbQuery('🗑 Zepto key cleared').catch(() => {});
+    const { text, extra } = buildKeyPanel();
+    await editOrReply(ctx, text, extra);
+  });
+
   bot.action('key_clear_blinkit', async (ctx) => {
     // Clear karne par built-in default wapas — koi custom key nahi.
     db.setSetting('blinkitAccessKey', '');
@@ -2655,10 +2739,12 @@ export function registerBotUi({
       if (!res.ok) {
         if (res.reason === 'bad_format') {
           await ctx.reply([
-            '❌ <b>Blinkit key ka format galat hai</b>',
+            `❌ <b>${res.service === 'zepto' ? 'Zepto' : 'Blinkit'} key ka format galat hai</b>`,
             `<code>${esc(res.key || '')}</code>`,
             '',
-            'Sahi format: <code>BLKP-XXXX-XXXX-XXXX-XXXX</code>',
+            res.service === 'zepto'
+              ? 'Sahi format: <code>ZPT-XXXX-XXXX-XXXX-XXXX</code> (6–128 chars, bina space)'
+              : 'Sahi format: <code>BLKP-XXXX-XXXX-XXXX-XXXX</code>',
             '<i>Dobara bhejo ya /cancel.</i>',
           ].join('\n'), { parse_mode: 'HTML' });
           return;
@@ -2668,17 +2754,17 @@ export function registerBotUi({
       }
       chatModes.delete(chatId);
       // Live apply — client ka key cache reset
-      if (res.service === 'blinkit' && providerList.blinkit?.refreshKey) {
-        providerList.blinkit.refreshKey();
+      if (res.service !== 'toing' && providerList[res.service]?.refreshKey) {
+        providerList[res.service].refreshKey();
       }
       try { await ctx.deleteMessage().catch(() => {}); } catch { /* ignore */ }
       await ctx.reply([
         `🔑 ${providerLabel(res.service)} — <b>${res.count}</b> key saved ✅`,
         `<code>${esc(maskKey(res.key))}</code>`,
         '',
-        res.service === 'blinkit'
-          ? 'Ab agli request se yahi key use hogi (live).'
-          : 'Round-robin active — turant lagu.',
+        res.service === 'toing'
+          ? 'Round-robin active — turant lagu.'
+          : 'Ab agli request se yahi key use hogi (live).',
       ].join('\n'), { parse_mode: 'HTML' });
     }
   });
