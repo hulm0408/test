@@ -150,16 +150,45 @@ export function isKnownOtpSender(value = '') {
 
 // Provider ka OTP kitne digit ka hota hai.
 //   toing / swiggy -> 6 (fixed)
-//   blinkit        -> 4-6
-//   zepto          -> 4-6 (Blinkit jaisa hi — 4 digit OTP real hain)
+//   blinkit        -> 4-6 (owner ke real Blinkit SMS 4 digit ke hain)
+//   zepto          -> 6 (owner ka asli Zepto card: "OTP: 055902")
+//   ⚠️ Zepto ko 4-6 mat karo. Prod log me 4-digit "OTP 0412" accept hua aur
+//   verify fail — wo Blinkit ka card tha jo Zepto flow me ghus gaya.
 // ⚠️ Ye check kabhi bhi hardcoded `^\d{6}$` nahi hona chahiye — slot-worker me
 // wahi tha aur Blinkit ke valid 4-digit OTP ko "timeout" maan ke number 10m
 // cooldown par daal deta tha (bot ne 2.3s me "OTP nahi aaya" bol diya, jabki
 // OTP aa chuka tha).
 export function otpLengthRange(provider = '') {
   const p = normalizeFancyText(String(provider || '')).toLowerCase();
-  if (p.includes('blinkit') || p.includes('zepto')) return { min: 4, max: 6 };
+  // Sirf Blinkit 4-digit bhejta hai. Zepto/Toing/Swiggy 6-digit.
+  if (p.includes('blinkit')) return { min: 4, max: 6 };
   return { min: 6, max: 6 };
+}
+
+// ── Provider ka apna brand ────────────────────────────────────────────────
+// Prod bug (Zepto ON): Blinkit panel ka card `[CP-blnkit-S] OTP: 0412` Zepto
+// number par bhej diya gaya -> "Failed to verify OTP" har slot par.
+// Matlab: active provider ka OTP sirf usi brand ke sender se lena chahiye;
+// doosre known brand ke sender us flow me bilkul accept nahi hone chahiye.
+export function senderBrand(value = '') {
+  if (isBlinkitSender(value)) return 'blinkit';
+  if (isZeptoSender(value)) return 'zepto';
+  if (isToingSender(value)) return 'toing';
+  return '';
+}
+
+// Active provider ke liye ye sender bilkul galat brand ka hai?
+// Unknown sender ('' brand) ko galat nahi maanenge — kai panel brand nahi
+// likhte, unka OTP phir bhi valid ho sakta hai.
+export function isForeignProviderSender(senderText = '', provider = '') {
+  const brand = senderBrand(senderText);
+  if (!brand) return false;
+  const p = normalizeFancyText(String(provider || '')).toLowerCase();
+  const want = p.includes('blinkit') ? 'blinkit'
+    : p.includes('zepto') ? 'zepto'
+      : (p.includes('toing') || p.includes('swiggy') ? 'toing' : '');
+  if (!want) return false;
+  return brand !== want;
 }
 
 export function isValidOtpCode(code, provider = '') {

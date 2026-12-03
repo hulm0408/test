@@ -12,6 +12,7 @@ import {
   messageText,
   normalizePhone10,
   isKnownOtpSender,
+  isForeignProviderSender,
   parseTelegramNumberCard,
   parseTelegramOtpMessage,
   selectLatestFreshNumberCard,
@@ -985,7 +986,7 @@ export class TelegramSlotClient {
     });
   }
 
-  async _readOtpCandidatesUnlocked(phone, { forceFetch = false } = {}) {
+  async _readOtpCandidatesUnlocked(phone, { forceFetch = false, provider = '' } = {}) {
     const cleanPhone = normalizePhone10(phone);
     const recent = await this._getMessagesCachedOrFetchUnlocked({ limit: 8, forceFetch });
     const tracked = forceFetch ? await this._fetchTrackedUnlocked(recent) : [];
@@ -1002,6 +1003,10 @@ export class TelegramSlotClient {
       if (!parsed?.code) continue;
       if (parsed.phone && parsed.phone !== cleanPhone) continue;
       if (!parsed.phone && this.currentPhone && this.currentPhone !== cleanPhone) continue;
+      // 🚫 Doosri service ka OTP card — is provider ke liye bilkul galat.
+      // (Prod: Zepto ON tha par Blinkit ka `[CP-blnkit-S] OTP: 0412` chala gaya.)
+      if (isForeignProviderSender(parsed.sender || '', provider)
+        || isForeignProviderSender(text, provider)) continue;
 
       out.push({
         message,
@@ -1088,6 +1093,9 @@ export class TelegramSlotClient {
     refreshMs = 2_200,
     acceptAnyAfterMs: acceptAnyOverrideMs = null,
     shouldAbort = null,
+    // Active provider (toing / blinkit / zepto). Doosre brand ka OTP card
+    // is flow me kabhi accept nahi hoga — ye prod bug tha.
+    provider = '',
   } = {}) {
     await this._holdUnlessSolo('waitForOtp');
     return this._withSlotLock(async () => {
@@ -1130,7 +1138,7 @@ export class TelegramSlotClient {
           if (needFallbackFetch) lastFallbackFetchAt = iterStart;
 
           try {
-            const candidates = await this._readOtpCandidatesUnlocked(cleanPhone, { forceFetch: needFallbackFetch });
+            const candidates = await this._readOtpCandidatesUnlocked(cleanPhone, { forceFetch: needFallbackFetch, provider });
             const fresh = candidates.filter((c) => candidateIsNew(c, normBaseline));
             // Brand match tolerant hai: `blnkit` (typo) aur `BLINKIT` dono
             // known sender hain. Pehle sirf swiggy|toing regex thi, isliye
@@ -1199,7 +1207,7 @@ export class TelegramSlotClient {
         // One final forced read right at the deadline so an OTP that arrived at the last second isn't missed!
         if (!shouldAbort?.()) {
           try {
-            const finalCandidates = await this._readOtpCandidatesUnlocked(cleanPhone, { forceFetch: true });
+            const finalCandidates = await this._readOtpCandidatesUnlocked(cleanPhone, { forceFetch: true, provider });
             const fresh = finalCandidates.filter((c) => candidateIsNew(c, normBaseline));
             // Brand match tolerant hai: `blnkit` (typo) aur `BLINKIT` dono
             // known sender hain. Pehle sirf swiggy|toing regex thi, isliye

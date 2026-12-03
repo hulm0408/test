@@ -6,7 +6,7 @@
 import { classifyTelegramError, isConnectionError } from './telegram-health.js';
 import { nextFailoverProfileId } from './otp-profiles.js';
 import { TelegramSlotClient } from './telegram-slot-client.js';
-import { isValidOtpCode } from './otp-parser.js';
+import { isValidOtpCode, isForeignProviderSender } from './otp-parser.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, Number(ms) || 0)));
 
@@ -829,6 +829,8 @@ export class SlotWorker {
           timeoutMs: remainingMs,
           refreshMs: cfg.otpRefreshMs,
           shouldAbort: () => this._isAborted(),
+          // Sirf active provider ka brand accept — doosri service ka card nahi.
+          provider: this._providerTag(),
         });
         totalRefreshAttempts += Number(otpRes?.attempts || 0);
         if (otpRes.aborted || this._isAborted()) return;
@@ -895,6 +897,10 @@ export class SlotWorker {
         this._setStage('verifying', lockedPhone);
         this.db.updateClaimStage(lockedPhone, this.account.id, 'verifying');
 
+        // Active provider ke saath sender brand match karta hai?
+        const otpSender = String(otpRes.sender || '');
+        const badBrand = Boolean(otpSender) && isForeignProviderSender(otpSender, this._providerTag());
+
         const verifyRes = await this.toingClient.verifyOtp({
           mobile: lockedPhone,
           otp: otpRes.code,
@@ -934,6 +940,17 @@ export class SlotWorker {
           detail: `OTP ${otpRes.code} rejected: ${verifyReason}`,
           durationMs: Date.now() - cycleStart,
         });
+        // ⚠️ Claim chhodo. Pehle yahan releaseClaim nahi hota tha — claim
+        // active_claims me pada rehta aur wahi number slab me lock ho jata.
+        try { this.db.releaseClaim(lockedPhone, this.account.id); } catch { /* ignore */ }
+        // Doosre brand ka OTP accept ho gaya tha? Warna ek hi kharab number
+        // loop me aata rehta hai. Is case me number ko blame nahi karte
+        // (cooldown nahi), bas signal log karte hain.
+        if (badBrand) {
+          console.warn(
+            `[Slot #${this.slotNo}] ⚠️ verify fail ${lockedPhone} — OTP sender provider ke brand ka nahi tha (provider=${this._providerTag()}), number fresh rahega`,
+          );
+        }
         return;
       }
 
