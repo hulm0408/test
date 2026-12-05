@@ -713,7 +713,7 @@ export function registerBotUi({
     const cfg = getRuntimeConfig();
     const accounts = db.listAccounts({ includeSession: false });
     const fbHealth = db.getFirebaseHealthSummary();
-    const botDist = { hathi: 0, hermes: 0, chauhan: 0 };
+    const botDist = { itryiget: 0, hathi: 0, hermes: 0, chauhan: 0 };
     for (const acc of accounts) {
       const pid = normalizeOtpBotProfileId(acc.otpBotProfile);
       botDist[pid] = (botDist[pid] || 0) + 1;
@@ -724,7 +724,7 @@ export function registerBotUi({
       ``,
       `🔥 Firebase Fresh-Only Mode: <b>${cfg.firebaseMode ? `ON ✅ (${fbHealth.total} DBs, Already-Reg AUTO SKIP)` : `OFF (${fbHealth.total} DBs ready)`}</b>`,
       `🆕 TG Bot Skip Registered: <b>${cfg.skipRegistered === true ? 'ON (Fresh Only)' : 'OFF ✅ (New + Registered Sab Par OTP)'}</b>`,
-      `🤖 Default OTP Bot: <code>${esc(cfg.defaultOtpBot)}</code> (🐘 ${botDist.hathi} | 📨 ${botDist.hermes} | 🔐 ${botDist.chauhan})`,
+      `🤖 Default OTP Bot: <code>${esc(cfg.defaultOtpBot)}</code> (⚡ ${botDist.itryiget} | 🐘 ${botDist.hathi} | 📨 ${botDist.hermes} | 🔐 ${botDist.chauhan})`,
       `🔁 Auto-Failover & Pool Rotate: <b>${cfg.autoFailoverBots ? `ON (every ${cfg.poolRotateThreshold || 12} skips)` : 'OFF'}</b>`,
       `⏱ OTP Fast-Fail Timeout: <code>${Math.round(cfg.otpTimeoutMs / 1000)}s</code> (FB: <code>${Math.round(cfg.firebaseOtpTimeoutMs / 1000)}s</code>)`,
       `🚦 Toing HTTP Concurrency: <code>${cfg.toingHttpConcurrency}</code>`,
@@ -765,9 +765,15 @@ export function registerBotUi({
         Markup.button.callback('🔀 Spread 3 Bots', 'cfg_spread_bots'),
       ],
       [
-        Markup.button.callback('🐘 All → Hathi', 'cfg_allbot_hathi'),
-        Markup.button.callback('📨 All → Hermes', 'cfg_allbot_hermes'),
-        Markup.button.callback('🔐 All → HardX', 'cfg_allbot_chauhan'),
+        Markup.button.callback(
+          `⚡ All → @its_otp_bot${cfg.defaultOtpBot === 'itryiget' ? ' ✅' : ''}`,
+          'cfg_allbot_itryiget'
+        ),
+      ],
+      [
+        Markup.button.callback(`🐘 All → Hathi${cfg.defaultOtpBot === 'hathi' ? ' ✅' : ''}`, 'cfg_allbot_hathi'),
+        Markup.button.callback(`📨 All → Hermes${cfg.defaultOtpBot === 'hermes' ? ' ✅' : ''}`, 'cfg_allbot_hermes'),
+        Markup.button.callback(`🔐 All → HardX${cfg.defaultOtpBot === 'chauhan' ? ' ✅' : ''}`, 'cfg_allbot_chauhan'),
       ],
       [
         Markup.button.callback(`⏱ 20s`, 'cfg_otp_20000'),
@@ -1745,7 +1751,7 @@ export function registerBotUi({
   bot.command('setbot', async (ctx) => {
     const arg = (ctx.message.text || '').split(/\s+/)[1] || '';
     if (!arg) {
-      await ctx.reply('Usage: <code>/setbot hathi</code> | <code>/setbot hermes</code> | <code>/setbot chauhan</code>', { parse_mode: 'HTML' });
+      await ctx.reply('Usage: <code>/setbot itryiget</code> | <code>/setbot hathi</code> | <code>/setbot hermes</code> | <code>/setbot chauhan</code>', { parse_mode: 'HTML' });
       return;
     }
     const profile = normalizeOtpBotProfileId(arg);
