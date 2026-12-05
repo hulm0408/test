@@ -243,7 +243,14 @@ function extractSixDigitCode(text = '', sender = '') {
 }
 
 export function extractLooseOtpCode(text = '', { sender = '' } = {}) {
-  const src = normalizeFancyText(String(text ?? ''));
+  const rawSrc = normalizeFancyText(String(text ?? ''));
+  if (!rawSrc) return '';
+  // Strip metadata lines (Phone, Device hex IDs like 295265b28d9578ce, Status, Refresh)
+  // so hex device IDs or phone digits never match as loose OTP codes.
+  const src = rawSrc
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*(?:[^\w\n]*)(?:phone|number|mobile|device|finder\s*key|status|tg\s*id|refresh|updated)\s*[:\-]/i.test(otpBotSearchText(line)))
+    .join('\n');
   if (!src) return '';
   if (!/(otp|verif|passcode|\bcode\b|\bpin\b|\bsms\b)/i.test(src)) return '';
 
@@ -285,7 +292,7 @@ export function extractLooseOtpCode(text = '', { sender = '' } = {}) {
   //    warna random "2026" saal OTP ban jayega.
   for (const range of [{ min: 6, max: 6 }, { min: 4, max: 4 }]) {
     if (range.min === 4 && !isBlinkitSender(sender) && !isBlinkitSender(src)) continue;
-    const plain = src.match(new RegExp(`(?<!\\d)\\d{${range.min}}(?!\\d)`, 'g')) || [];
+    const plain = src.match(new RegExp(`(?<![\\dA-Za-z])\\d{${range.min}}(?![\\dA-Za-z])`, 'g')) || [];
     for (const value of plain) {
       const digits = usable(value, range);
       if (digits) return digits;
@@ -404,6 +411,11 @@ export function parseTelegramOtpMessage(message = null) {
   if (strict?.code) {
     const card = parseTelegramNumberCard(text);
     return { ...strict, phone: strict.phone || card?.phone || '', via: 'strict' };
+  }
+  const normText = normalizeFancyText(text);
+  // Initial number card preview ("Last SMS:") without a new OTP must never fall back to loose extraction
+  if (/\bLast\s+SMS\s*:/i.test(normText) && !/\bNew\s+SMS\s*:/i.test(normText) && !/\bOTP\s*:/i.test(normText)) {
+    return null;
   }
   const looseSrc = [text, messageButtonsText(message)].filter(Boolean).join('\n');
   const loose = extractLooseOtpCode(looseSrc, { sender: strict?.sender || '' });
