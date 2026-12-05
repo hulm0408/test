@@ -21,7 +21,7 @@
 import { OTP_BOT_PROFILE_IDS } from './otp-bot-profiles.js';
 
 // Pickers par ye buttons dikhte hain (order yahi rehta hai).
-export const START_SOURCE_PRESET_IDS = ['swiggy_pro', 'zepto_pro', 'blinkit_pro', 'toing_pro', 'otp_chromium', 'otp_world', 'hathi', 'world'];
+export const START_SOURCE_PRESET_IDS = ['swiggy_pro', 'zepto_pro', 'blinkit_pro', 'toing_pro', 'otp_chromium', 'otp_world', 'itryiget', 'hathi', 'world'];
 // Purane id bhi valid rehte hain (chat me pada purana button dab jaye to).
 export const LEGACY_START_SOURCE_PRESET_IDS = ['hermes_world', 'toing_itryiget', 'toing_hermes', 'toing_hathi', 'zepto_itryiget', 'zepto_hermes', 'zepto_hathi', 'swiggy_itryiget', 'swiggy_hermes', 'swiggy_hathi', 'blinkit_itryiget', 'blinkit_hermes', 'blinkit_hathi'];
 
@@ -292,6 +292,19 @@ export const START_SOURCE_PRESETS = {
   },
   // 2) Hathi number/OTP + World Bot account (owner: "HATHI WALA BOT BHI
   //    SWIGGY BY WORLD KE SAATH HOGA")
+  itryiget: {
+    id: 'itryiget',
+    label: '⚡ I TRY I GET (@its_otp_bot)',
+    shortLabel: 'I Try I Get + World',
+    sourceMode: 'telegram',
+    otpBotProfile: 'itryiget',
+    telegramOtpMode: true,
+    accountEngine: 'worldbot',
+    lines: [
+      '⚡ Number + OTP: <b>@its_otp_bot</b>',
+      '🌍 Swiggy login/delete: <b>@SwiggyByworldBot</b> (buttons click, no proxy)',
+    ],
+  },
   hathi: {
     id: 'hathi',
     label: '🐘 HATHI WALA BOT',

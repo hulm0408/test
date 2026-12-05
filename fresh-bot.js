@@ -119,6 +119,14 @@ const goldDropAiBridge = await import('./golddropai-bridge.js');
 // bots.js ne otp-bot-profiles.js me already register kar diya hai.
 try { telegramOtp.setCustomBotClaimRunner(customRunner.runCustomClaim); } catch (e) { console.warn('[FreshBot] custom claim runner wire fail:', e?.message || e); }
 try { telegramOtp.setCustomBotRefreshRunner(customRunner.runCustomRefresh); } catch (e) { console.warn('[FreshBot] custom refresh runner wire fail:', e?.message || e); }
+// Migrate legacy default OTP profile (hathi/hermes) to @its_otp_bot ('itryiget') once on boot
+try {
+  const curOtp = String(bs.getSetting('otpBotProfile') || '').trim().toLowerCase();
+  if (!curOtp || curOtp === 'hathi' || curOtp === 'hermes') {
+    bs.setSetting('otpBotProfile', 'itryiget');
+  }
+  telegramOtp.setActiveOtpBotProfile(bs.getSetting('otpBotProfile') || 'itryiget');
+} catch (e) { console.warn('[FreshBot] otpBotProfile migration:', e?.message || e); }
 
 // ---------------------------------------------------------------------------
 // Process guards — ek stray async error poore bot ko NA maare.
@@ -391,7 +399,7 @@ function normalizedTelegramSnapshot(snap = {}) {
   return {
     ...snap,
     sourceMode: 'telegram',
-    telegramBotUsername: snap.telegramBotUsername || status.botUsername || 'HermeshuOTPROBOT',
+    telegramBotUsername: snap.telegramBotUsername || status.botUsername || 'its_otp_bot',
     telegramConfigured: runningSnapshot || snap.telegramConfigured !== undefined
       ? Boolean(snap.telegramConfigured ?? status.configured)
       : Boolean(status.configured),
@@ -441,7 +449,7 @@ function activeSourceLine() {
 // Abhi ka OTP bot label (Hermes / HardXotp) — UI me hamesha wahi dikhao jo
 // batch chalayega.
 function activeOtpBotLabel() {
-  try { return otpBotProfiles.getOtpBotProfile(bs.getSetting('otpBotProfile')).label; } catch { return 'Hermes'; }
+  try { return otpBotProfiles.getOtpBotProfile(bs.getSetting('otpBotProfile')).label; } catch { return 'I Try I Get'; }
 }
 
 function startCard() {
@@ -1054,6 +1062,7 @@ function otpBotChoiceRows() {
     // 👤 Owner: "otp bot + chromium" aur "otp bot + swiggy world" — do saaf option.
     presetRow('otp_chromium'),
     presetRow('otp_world'),
+    presetRow('itryiget'),
     presetRow('hathi'),
     presetRow('world'),
     [{ text: '⚙️ Advanced (Firebase only / HardXotp)', callback_data: 'ap_start_adv' }],
