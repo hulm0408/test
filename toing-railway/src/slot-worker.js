@@ -811,11 +811,14 @@ export class SlotWorker {
       // while >= 5s remain in the OTP budget, reject that code and keep waiting for the real Swiggy OTP!
       const rawOtpBudgetMs = Math.max(4_000, Number(cfg.otpTimeoutMs) || 30_000);
       // In serialized Zepto mode (1 key), cap dead-SIM wait at 6.5s so one dead SIM
-      // never stalls all 15 slots.
-      const otpBudgetMs = otpSessionRelease ? Math.min(rawOtpBudgetMs, 6_500) : rawOtpBudgetMs;
+      // never stalls all 15 slots. In Blinkit Plus (20/min target), cap dead-SIM wait at 18s.
+      const isBlinkitPlus = this._providerTag() === 'blinkit_plus';
+      const otpBudgetMs = otpSessionRelease
+        ? Math.min(rawOtpBudgetMs, 6_500)
+        : (isBlinkitPlus ? Math.min(rawOtpBudgetMs, 18_000) : rawOtpBudgetMs);
       const effectiveRefreshMs = otpSessionRelease
         ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 900)
-        : cfg.otpRefreshMs;
+        : (isBlinkitPlus ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 1_400) : cfg.otpRefreshMs);
       const otpStartedAt = Date.now();
       const otpDeadline = otpStartedAt + otpBudgetMs;
       const rejectedCodes = new Set();
