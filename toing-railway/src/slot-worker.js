@@ -1014,7 +1014,7 @@ export class SlotWorker {
         }
 
         const delOtp = await this.client.waitForOtp(lockedPhone, {
-          baseline: delWm,
+          baseline: { ...delWm, rejectedCodes: new Set([String(otpRes.code)]) },
           timeoutMs: cfg.otpTimeoutMs,
           refreshMs: cfg.otpRefreshMs,
           shouldAbort: () => this._isAborted(),
@@ -1073,7 +1073,7 @@ export class SlotWorker {
         }
 
         const reOtp = await this.client.waitForOtp(lockedPhone, {
-          baseline: reWm,
+          baseline: { ...reWm, rejectedCodes: new Set([String(otpRes.code), String(delOtp.code)]) },
           timeoutMs: cfg.otpTimeoutMs,
           refreshMs: cfg.otpRefreshMs,
           shouldAbort: () => this._isAborted(),
