@@ -94,9 +94,11 @@ async function main() {
       firebaseOtpProbeMs: Number(s.firebaseOtpProbeMs) || baseConfig.firebaseOtpProbeMs,
       firebaseActiveWindowMs: Number(s.firebaseActiveWindowMs) || baseConfig.firebaseActiveWindowMs,
       // ── OTP provider (Toing / Blinkit) ─────────────────────────────────
-      otpProvider: String(s.otpProvider || baseConfig.otpProvider || 'toing').toLowerCase(),
-      blinkitBaseUrl: String(s.blinkitBaseUrl || baseConfig.blinkitBaseUrl || '').replace(/\/+$/, ''),
+      otpProvider: String(s.otpProvider || baseConfig.otpProvider || 'blinkit_plus').toLowerCase(),
+      blinkitBaseUrl: String(s.blinkitBaseUrl || baseConfig.blinkitBaseUrl || 'https://storelex.store/webapp').replace(/\/+$/, ''),
       blinkitAccessKey: String(s.blinkitAccessKey || baseConfig.blinkitAccessKey || ''),
+      blinkitPlusBaseUrl: String(s.blinkitPlusBaseUrl || baseConfig.blinkitPlusBaseUrl || 'https://food.thehidden.shop/blinkit').replace(/\/+$/, ''),
+      blinkitPlusAccessKey: String(s.blinkitPlusAccessKey || baseConfig.blinkitPlusAccessKey || '6484999726'),
       swiggyBaseUrl: String(s.swiggyBaseUrl || baseConfig.swiggyBaseUrl || 'https://storelex.store/swiggy_web').replace(/\/+$/, ''),
       swiggyAccessKey: String(s.swiggyAccessKey || baseConfig.swiggyAccessKey || 'SWG-WZEY-9089-69ZS'),
       // 🛒 Zepto Pro
@@ -118,11 +120,20 @@ async function main() {
   //     poori pipeline (engine + slots) us provider par chali jati hai.
   //     Koi engine code duplicate nahi.
   const blinkitClient = new BlinkitClient({
+    mode: 'pro',
     baseUrl: getRuntimeConfig().blinkitBaseUrl,
     accessKey: getRuntimeConfig().blinkitAccessKey,
-    targetAccountsLimit: 200,
     getBaseUrl: () => getRuntimeConfig().blinkitBaseUrl,
     getAccessKey: () => getRuntimeConfig().blinkitAccessKey,
+  });
+
+  const blinkitPlusClient = new BlinkitClient({
+    mode: 'plus',
+    baseUrl: getRuntimeConfig().blinkitPlusBaseUrl,
+    accessKey: getRuntimeConfig().blinkitPlusAccessKey,
+    targetAccountsLimit: 200,
+    getBaseUrl: () => getRuntimeConfig().blinkitPlusBaseUrl,
+    getAccessKey: () => getRuntimeConfig().blinkitPlusAccessKey,
   });
 
   // 2c. 🛒 Flipkart Pro client — Fast Python asyncio + httpx worker (residential IN proxy)
@@ -148,6 +159,7 @@ async function main() {
   const providerRegistry = {
     toing: toingClient,
     blinkit: blinkitClient,
+    blinkit_plus: blinkitPlusClient,
     flipkart: flipkartClient,
     swiggy: swiggyClient,
     zepto: zeptoClient,
@@ -207,12 +219,12 @@ async function main() {
     onSignupSuccess: ({ slotNo, phone, isNew, durationMs }) => {
       const pTag = String(activeProviderName?.() || 'toing').toUpperCase();
       console.log(`[${pTag} OK] Slot #${slotNo} | ${phone} | ${isNew ? 'NEW' : 'EXISTING'} | ${(durationMs / 1000).toFixed(1)}s`);
-      if (activeProviderName() === 'blinkit' && !blinkitTargetStopTriggered) {
-        const cnt = Number(blinkitClient.lastAccountCount || 0);
-        if (cnt >= blinkitClient.targetAccountsLimit) {
+      if (activeProviderName() === 'blinkit_plus' && !blinkitTargetStopTriggered) {
+        const cnt = Number(blinkitPlusClient.lastAccountCount || 0);
+        if (cnt >= blinkitPlusClient.targetAccountsLimit) {
           blinkitTargetStopTriggered = true;
-          console.log(`[BLINKIT] 🎯 Target ${cnt}/${blinkitClient.targetAccountsLimit} accounts reached — auto-stopping all slots!`);
-          sendOwnerAlert(`🎯 <b>Blinkit Target Reached!</b>\n\n<b>${cnt}/${blinkitClient.targetAccountsLimit}</b> accounts created on <code>food.thehidden.shop/blinkit</code>.\nAll slots auto-stopped.`);
+          console.log(`[BLINKIT_PLUS] 🎯 Target ${cnt}/${blinkitPlusClient.targetAccountsLimit} accounts reached — auto-stopping all slots!`);
+          sendOwnerAlert(`🎯 <b>Blinkit Plus Target Reached!</b>\n\n<b>${cnt}/${blinkitPlusClient.targetAccountsLimit}</b> accounts created on <code>food.thehidden.shop/blinkit</code>.\nAll slots auto-stopped.`);
           slotManager.stopAll().catch(() => {});
         }
       }

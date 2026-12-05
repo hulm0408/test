@@ -54,6 +54,7 @@ export function registerBotUi({
   // Har provider ka apna label — har service alag pehchani jaye.
   const providerLabel = (name = activeName()) => {
     if (name === 'blinkit') return '⚡ Blinkit Pro';
+    if (name === 'blinkit_plus') return '⚡ Blinkit Plus';
     if (name === 'flipkart') return '🛒 Flipkart';
     if (name === 'swiggy') return '🍔 Swiggy';
     if (name === 'zepto') return '🛒 Zepto Pro';
@@ -62,6 +63,7 @@ export function registerBotUi({
   // Dashboard/settings ki "key" line — sirf active provider ka zikr.
   const keyLabel = (name = activeName()) => {
     if (name === 'blinkit') return 'Blinkit Key';
+    if (name === 'blinkit_plus') return 'Blinkit Plus';
     if (name === 'flipkart') return 'Flipkart';
     if (name === 'swiggy') return 'Swiggy Key';
     if (name === 'zepto') return 'Zepto Key';
@@ -69,6 +71,7 @@ export function registerBotUi({
   };
   const keyCount = (name, snap, cfg) => {
     if (name === 'blinkit') return cfg?.blinkitAccessKey ? 1 : 1; // built-in default bhi key hai
+    if (name === 'blinkit_plus') return cfg?.blinkitPlusAccessKey ? 1 : 1;
     if (name === 'swiggy') return cfg?.swiggyAccessKey ? 1 : 0;
     if (name === 'zepto') return (cfg?.zeptoAccessKey || ZEPTO_DEFAULT_ACCESS_KEY) ? 1 : 0;
     return snap.toing?.keysCount ?? 0;
@@ -1375,6 +1378,17 @@ export function registerBotUi({
         '📦 Numbers: <b>Firebase panels</b> · OTP: <b>Firebase stream</b>',
         '🧊 Cooldown: <b>Blinkit ka apna alag</b>',
       ]
+      : cur === 'blinkit_plus' ? [
+        '🔀 <b>OTP PROVIDER</b>',
+        '',
+        '⚡ <b>Blinkit Plus</b> — active ✅',
+        '   • API: <i>food.thehidden.shop/blinkit</i>',
+        '   • Already registered = <b>NOT SKIP</b> (force_sms login + JSON)',
+        `   • Target Cap: <b>200 accounts</b> (auto-stop)`,
+        '',
+        '📦 Numbers: <b>Firebase panels</b> · OTP: <b>Firebase stream</b>',
+        '🧊 Cooldown: <b>Blinkit Plus ka apna alag</b>',
+      ]
       : cur === 'zepto'
         ? [
           '🔀 <b>OTP PROVIDER</b>',
@@ -1426,6 +1440,7 @@ export function registerBotUi({
     const buttons = [];
     if (cur !== 'toing') buttons.push([Markup.button.callback('🌐 Use Toing', 'provider_set_toing')]);
     if (cur !== 'blinkit') buttons.push([Markup.button.callback('⚡ Use Blinkit Pro', 'provider_set_blinkit')]);
+    if (cur !== 'blinkit_plus') buttons.push([Markup.button.callback('⚡ Use Blinkit Plus (200)', 'provider_set_blinkit_plus')]);
     if (cur !== 'flipkart') buttons.push([Markup.button.callback('🛒 Use Flipkart (Python)', 'provider_set_flipkart')]);
     if (cur !== 'swiggy') buttons.push([Markup.button.callback('🍔 Use Swiggy', 'provider_set_swiggy')]);
     if (cur !== 'zepto') buttons.push([Markup.button.callback('🛒 Use Zepto Pro', 'provider_set_zepto')]);
@@ -1448,7 +1463,7 @@ export function registerBotUi({
 
     // Blinkit/Zepto chunte hi key ek baar check — galat/missing key par OTP
     // bekar jate hain, isliye pehle hi saaf bata do.
-    if (target === 'blinkit' || target === 'zepto') {
+    if (target === 'blinkit' || target === 'blinkit_plus' || target === 'zepto') {
       const client = providerList[target];
       const keyCheck = await client.validateKey?.().catch(() => null);
       // Built-in ZPT key hai to missing-key block nahi (Blinkit ke BLKP jaisa).
@@ -1482,7 +1497,9 @@ export function registerBotUi({
       `✅ <b>Provider: ${providerLabel(target)}</b>`,
       '',
       target === 'blinkit'
-        ? '⚡ Ab Blinkit IDs banengi.'
+        ? '⚡ Ab Blinkit Pro IDs banengi.'
+        : target === 'blinkit_plus'
+          ? '⚡ Ab Blinkit Plus (food.thehidden.shop · 200 cap) IDs banengi.'
         : target === 'flipkart'
           ? '🛒 Ab Flipkart (Fast Python) IDs banengi.'
           : target === 'swiggy'
@@ -1492,6 +1509,8 @@ export function registerBotUi({
               : '🌐 Ab Toing se JSON banenge.',
       target === 'blinkit'
         ? '⏭ Already registered number <b>default skip</b> hoga (OTP nahi bhejega).'
+        : target === 'blinkit_plus'
+          ? '✅ Already registered number <b>skip NAHI</b> hoga (force_sms login + JSON extract, 200 par auto-stop).'
         : target === 'flipkart'
           ? '🔍 Pre-check se fresh aur registered dono handle honge (cooldown alag).'
           : target === 'swiggy'
@@ -1520,7 +1539,8 @@ export function registerBotUi({
   // Panel edit fail ho (purana message delete ho gaya / 48h limit) to naya reply —
   // warna user ko lagta hai click ne kuch kiya hi nahi.
   async function applyProvider(ctx, target) {
-    const toastLabel = target === 'blinkit' ? '⚡ Blinkit'
+    const toastLabel = target === 'blinkit' ? '⚡ Blinkit Pro'
+      : target === 'blinkit_plus' ? '⚡ Blinkit Plus'
       : (target === 'flipkart' ? '🛒 Flipkart'
         : (target === 'swiggy' ? '🍔 Swiggy' : (target === 'zepto' ? '🛒 Zepto' : '🌐 Toing')));
     await ctx.answerCbQuery(toastLabel).catch(() => {});
@@ -1535,6 +1555,7 @@ export function registerBotUi({
 
   bot.action('provider_set_toing', (ctx) => applyProvider(ctx, 'toing'));
   bot.action('provider_set_blinkit', (ctx) => applyProvider(ctx, 'blinkit'));
+  bot.action('provider_set_blinkit_plus', (ctx) => applyProvider(ctx, 'blinkit_plus'));
   bot.action('provider_set_flipkart', (ctx) => applyProvider(ctx, 'flipkart'));
   bot.action('provider_set_swiggy', (ctx) => applyProvider(ctx, 'swiggy'));
   bot.action('provider_set_zepto', (ctx) => applyProvider(ctx, 'zepto'));

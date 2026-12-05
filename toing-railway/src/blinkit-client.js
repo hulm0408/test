@@ -23,9 +23,8 @@
 // Auth: har request me header `x-user-key: <BLKP-...>`. Key kabhi log nahi.
 
 const DEFAULTS = {
-  baseUrl: 'https://food.thehidden.shop/blinkit',
-  accessKey: '6484999726',
-  targetAccountsLimit: 200,
+  baseUrl: 'https://storelex.store/webapp',
+  accessKey: 'BLKP-SP08-IYFV-BISB-Y5KL',
 };
 
 const TRANSIENT_RE = /(expecting value|timed?\s*out|timeout|socket|econnreset|etimedout|enotfound|fetch failed|network)/i;
@@ -90,9 +89,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
 
 export class BlinkitClient {
   constructor({
+    mode = 'pro',
     baseUrl = DEFAULTS.baseUrl,
     accessKey = DEFAULTS.accessKey,
-    targetAccountsLimit = DEFAULTS.targetAccountsLimit,
+    targetAccountsLimit = 0,
+    forceSms = null,
+    skipAlreadyRegistered = null,
     fetchImpl = null,
     logger = null,
     timeouts = {},
@@ -100,11 +102,15 @@ export class BlinkitClient {
     getAccessKey = null,
     getBaseUrl = null,
   } = {}) {
+    this.mode = String(mode || 'pro').toLowerCase() === 'plus' ? 'plus' : 'pro';
+    this.providerName = this.mode === 'plus' ? 'blinkit_plus' : 'blinkit';
     this.baseUrl = String(baseUrl || DEFAULTS.baseUrl).replace(/\/+$/, '');
     this._staticAccessKey = String(accessKey || DEFAULTS.accessKey).trim();
     this._getAccessKey = typeof getAccessKey === 'function' ? getAccessKey : null;
     this._getBaseUrl = typeof getBaseUrl === 'function' ? getBaseUrl : null;
-    this.targetAccountsLimit = Math.max(1, Number(targetAccountsLimit) || 200);
+    this.forceSms = forceSms === null ? (this.mode === 'plus') : Boolean(forceSms);
+    this.skipAlreadyRegistered = skipAlreadyRegistered === null ? (this.mode !== 'plus') : Boolean(skipAlreadyRegistered);
+    this.targetAccountsLimit = Math.max(0, Number(targetAccountsLimit || (this.mode === 'plus' ? 200 : 0)));
     this.lastAccountCount = 0;
     this._lastCountAt = 0;
     this.accessKey = this._resolveKey();
@@ -274,16 +280,27 @@ export class BlinkitClient {
       return { ok: false, keyInvalid: true, reason: key.reason || 'Blinkit access key invalid' };
     }
 
-    // Always pass force_sms: true so already-registered numbers are NEVER skipped
+    const reqBody = this.forceSms ? { mobile: phone, force_sms: true } : { mobile: phone };
     let res = await this._slot(() => this._request('/api/login/send-otp', {
       method: 'POST',
-      body: { mobile: phone, force_sms: true },
+      body: reqBody,
       timeoutMs: this.timeouts.sendMs,
     }));
 
     this.metrics.sendOtp += 1;
 
-    if (res.ok && res.data?.success && res.data?.is_old && !res.data?.sms_sent) {
+    if (this.skipAlreadyRegistered && detectAlreadyRegistered(res.data)) {
+      this.metrics.alreadyRegistered += 1;
+      return {
+        ok: false,
+        alreadyRegistered: true,
+        skip: true,
+        status: res.status,
+        reason: 'Blinkit: number already registered — OTP nahi bheja, skip',
+      };
+    }
+
+    if (this.forceSms && res.ok && res.data?.success && res.data?.is_old && !res.data?.sms_sent) {
       res = await this._slot(() => this._request('/api/login/send-otp', {
         method: 'POST',
         body: { mobile: phone, force_sms: true },
@@ -343,7 +360,7 @@ export class BlinkitClient {
   }
 
   isTargetReached() {
-    return this.lastAccountCount >= this.targetAccountsLimit;
+    return this.targetAccountsLimit > 0 && this.lastAccountCount >= this.targetAccountsLimit;
   }
 
   async getAccountCount({ force = false } = {}) {
@@ -371,25 +388,27 @@ export class BlinkitClient {
     this.refreshKey();
     const key = encodeURIComponent(this.accessKey);
 
-    const resAcc = await this._slot(() => this._request(
-      `/api/login/accounts/${key}`,
-      { method: 'GET', timeoutMs: this.timeouts.exportMs, retries: 3 },
-    ));
+    if (this.mode === 'plus') {
+      const resAcc = await this._slot(() => this._request(
+        `/api/login/accounts/${key}`,
+        { method: 'GET', timeoutMs: this.timeouts.exportMs, retries: 3 },
+      ));
 
-    if (resAcc.ok && Array.isArray(resAcc.data?.accounts)) {
-      this.lastAccountCount = resAcc.data.accounts.length;
-      this._lastCountAt = Date.now();
-      const match = resAcc.data.accounts.find((a) => normPhone(a?.mobile || a?.phone) === phone);
-      if (match && typeof match === 'object') {
-        const sess = (match.session_data && typeof match.session_data === 'object') ? match.session_data : {};
-        const merged = { ...match, ...sess, mobile: phone };
-        this.metrics.exportOk += 1;
-        return {
-          ok: true,
-          fallback: false,
-          accountCount: this.lastAccountCount,
-          exportObj: this._shapeExport(merged, phone, otpState),
-        };
+      if (resAcc.ok && Array.isArray(resAcc.data?.accounts)) {
+        this.lastAccountCount = resAcc.data.accounts.length;
+        this._lastCountAt = Date.now();
+        const match = resAcc.data.accounts.find((a) => normPhone(a?.mobile || a?.phone) === phone);
+        if (match && typeof match === 'object') {
+          const sess = (match.session_data && typeof match.session_data === 'object') ? match.session_data : {};
+          const merged = { ...match, ...sess, mobile: phone };
+          this.metrics.exportOk += 1;
+          return {
+            ok: true,
+            fallback: false,
+            accountCount: this.lastAccountCount,
+            exportObj: this._shapeExport(merged, phone, otpState),
+          };
+        }
       }
     }
 
@@ -489,6 +508,7 @@ export class BlinkitClient {
 export const PROVIDERS = Object.freeze({
   toing: 'toing',
   blinkit: 'blinkit',
+  blinkit_plus: 'blinkit_plus',
 });
 
 export function isKnownProvider(name) {

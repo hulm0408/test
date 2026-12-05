@@ -102,9 +102,11 @@ export function loadConfig(env = process.env) {
     // 'blinkit' = Blinkit Pro (storelex.store/webapp)
     // 'zepto'   = Zepto Pro   (storelex.store/zzbot)
     // Registry me hone par engine/slots usi client par chalte hain.
-    otpProvider: String(env.OTP_PROVIDER || 'blinkit').toLowerCase(),
-    blinkitBaseUrl: env.BLINKIT_PRO_BASE_URL || 'https://food.thehidden.shop/blinkit',
-    blinkitAccessKey: env.BLINKIT_ACCESS_KEY || '6484999726',
+    otpProvider: String(env.OTP_PROVIDER || 'blinkit_plus').toLowerCase(),
+    blinkitBaseUrl: env.BLINKIT_PRO_BASE_URL || 'https://storelex.store/webapp',
+    blinkitAccessKey: env.BLINKIT_ACCESS_KEY || '',
+    blinkitPlusBaseUrl: env.BLINKIT_PLUS_BASE_URL || 'https://food.thehidden.shop/blinkit',
+    blinkitPlusAccessKey: env.BLINKIT_PLUS_ACCESS_KEY || '6484999726',
     swiggyBaseUrl: env.SWIGGY_WEB_BASE_URL || 'https://storelex.store/swiggy_web',
     swiggyAccessKey: env.SWIGGY_ACCESS_KEY || 'SWG-WZEY-9089-69ZS',
     flipkartProxies: parseCsvList(
