@@ -815,7 +815,7 @@ export class SlotWorker {
       const isBlinkitPlus = this._providerTag() === 'blinkit_plus';
       const otpBudgetMs = otpSessionRelease
         ? Math.min(rawOtpBudgetMs, 6_500)
-        : (isBlinkitPlus ? Math.min(rawOtpBudgetMs, 18_000) : rawOtpBudgetMs);
+        : (isBlinkitPlus ? Math.min(rawOtpBudgetMs, 22_000) : rawOtpBudgetMs);
       const effectiveRefreshMs = otpSessionRelease
         ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 900)
         : (isBlinkitPlus ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 1_400) : cfg.otpRefreshMs);
