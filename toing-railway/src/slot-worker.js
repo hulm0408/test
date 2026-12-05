@@ -1014,10 +1014,11 @@ export class SlotWorker {
         }
 
         const delOtp = await this.client.waitForOtp(lockedPhone, {
-          watermark: delWm,
+          baseline: delWm,
           timeoutMs: cfg.otpTimeoutMs,
-          refreshMs: effectiveRefreshMs,
+          refreshMs: cfg.otpRefreshMs,
           shouldAbort: () => this._isAborted(),
+          provider: this._providerTag(),
         });
         if (delOtp?.aborted || this._isAborted()) return;
         if (!delOtp?.ok) {
@@ -1047,7 +1048,7 @@ export class SlotWorker {
           return;
         }
 
-        console.log(`[Slot #${this.account.slotNo}] 🗑 DELETED existing Swiggy ${lockedPhone} — ab fresh login OTP bhej raha hoon`);
+        console.log(`[Slot #${this.slotNo}] 🗑 DELETED existing Swiggy ${lockedPhone} — ab fresh login OTP bhej raha hoon`);
 
         // Fresh login/signup on same number
         this._setStage('relogin_otp', lockedPhone);
@@ -1072,10 +1073,11 @@ export class SlotWorker {
         }
 
         const reOtp = await this.client.waitForOtp(lockedPhone, {
-          watermark: reWm,
+          baseline: reWm,
           timeoutMs: cfg.otpTimeoutMs,
-          refreshMs: effectiveRefreshMs,
+          refreshMs: cfg.otpRefreshMs,
           shouldAbort: () => this._isAborted(),
+          provider: this._providerTag(),
         });
         if (reOtp?.aborted || this._isAborted()) return;
         if (!reOtp?.ok) {
