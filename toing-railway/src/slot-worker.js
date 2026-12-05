@@ -106,8 +106,8 @@ export class SlotWorker {
   _providerTag() {
     try {
       const p = String(this.getRuntimeConfig?.().otpProvider || 'toing').toLowerCase();
-      // toing / blinkit / flipkart / swiggy / zepto — har provider ka apna tag.
-      if (p === 'blinkit' || p === 'flipkart' || p === 'swiggy' || p === 'zepto') return p;
+      // toing / blinkit / blinkit_plus / flipkart / swiggy / zepto — har provider ka apna tag.
+      if (p === 'blinkit' || p === 'blinkit_plus' || p === 'flipkart' || p === 'swiggy' || p === 'zepto') return p;
       return 'toing';
     } catch { return 'toing'; }
   }

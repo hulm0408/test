@@ -102,9 +102,9 @@ export class OtpEngine {
   _providerTag() {
     try {
       const p = String(this.getRuntimeConfig?.().otpProvider || 'toing').toLowerCase();
-      // toing / blinkit / flipkart / swiggy / zepto — har provider ka apna tag,
+      // toing / blinkit / blinkit_plus / flipkart / swiggy / zepto — har provider ka apna tag,
       // filename bhi apna (zepto-<phone>.json).
-      if (p === 'blinkit' || p === 'flipkart' || p === 'swiggy' || p === 'zepto') return p;
+      if (p === 'blinkit' || p === 'blinkit_plus' || p === 'flipkart' || p === 'swiggy' || p === 'zepto') return p;
       return 'toing';
     } catch { return 'toing'; }
   }

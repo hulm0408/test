@@ -975,7 +975,7 @@ export class ToingDb {
     // Faltu fields (sid/tid/name/empty) nahi — bilkul do keys.
     // Toing file apne purane shape me hi rehti hai (uska importer wahi padhta hai).
     // Zepto bhi owner ke fix shape par — Blinkit jaisa hi do-key file.
-    const fileJson = (provider === 'blinkit' || provider === 'zepto')
+    const fileJson = (provider === 'blinkit' || provider === 'blinkit_plus' || provider === 'zepto')
       ? {
         mobile: normalizedExport.mobile,
         access_token: normalizedExport.token,
