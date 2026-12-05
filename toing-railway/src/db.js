@@ -89,7 +89,7 @@ export class ToingDb {
         session_enc TEXT NOT NULL,
         api_id INTEGER NOT NULL DEFAULT 0,
         api_hash TEXT NOT NULL DEFAULT '',
-        otp_bot_profile TEXT NOT NULL DEFAULT 'hathi',
+        otp_bot_profile TEXT NOT NULL DEFAULT 'itryiget',
         enabled INTEGER NOT NULL DEFAULT 1,
         health_status TEXT NOT NULL DEFAULT 'ready',
         cooldown_until INTEGER NOT NULL DEFAULT 0,
@@ -286,6 +286,16 @@ export class ToingDb {
 
     // Ab table pakka (phone, service) shape me hai — index safely bana sakte hain.
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_used_numbers_service ON used_numbers(service, cooldown_until)');
+
+    // One-time migration: switch all existing slots & default_otp_bot from hathi/hermes to @its_otp_bot ('itryiget')
+    try {
+      const done = this.db.prepare("SELECT value FROM settings WHERE key = 'migrated_to_itryiget_v1'").get();
+      if (!done) {
+        this.db.prepare("UPDATE tg_accounts SET otp_bot_profile = 'itryiget' WHERE otp_bot_profile IN ('hathi', 'hermes', '')").run();
+        this.db.prepare("UPDATE settings SET value = 'itryiget' WHERE key IN ('default_otp_bot', 'otp_bot_profile') AND value IN ('hathi', 'hermes', '')").run();
+        this.db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('migrated_to_itryiget_v1', '1')").run();
+      }
+    } catch {}
   }
 
   _migrateUsedNumbersService() {
@@ -488,7 +498,7 @@ export class ToingDb {
     tgUserLabel = '',
     apiId = 0,
     apiHash = '',
-    otpBotProfile = 'hathi',
+    otpBotProfile = 'itryiget',
     enabled = true,
     maxSlots = 50,
   } = {}) {
