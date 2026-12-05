@@ -122,7 +122,8 @@ export class SlotWorker {
     if (!phone) return;
     if (!this.localExcludes.includes(phone)) {
       this.localExcludes.push(phone);
-      while (this.localExcludes.length > 120) this.localExcludes.shift();
+      const maxExcludes = this._providerTag() === 'blinkit_plus' ? 25 : 120;
+      while (this.localExcludes.length > maxExcludes) this.localExcludes.shift();
     }
   }
 
