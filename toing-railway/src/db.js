@@ -700,6 +700,7 @@ export class ToingDb {
     ttlMs = 120_000,
     now = Date.now(),
     ignoreAlreadyRegistered = false,
+    bypassLegacyExtracted = false,
     service = 'toing',
   } = {}) {
     const phone = normalizePhone10(rawPhone);
@@ -712,7 +713,8 @@ export class ToingDb {
         .prepare('SELECT cooldown_until, status FROM used_numbers WHERE phone = ? AND service = ?')
         .get(phone, svc);
       if (used && Number(used.cooldown_until) > now) {
-        const allowBypass = Boolean(ignoreAlreadyRegistered) && used.status === 'already_registered';
+        const allowBypass = (Boolean(ignoreAlreadyRegistered) && used.status === 'already_registered')
+          || (Boolean(bypassLegacyExtracted) && used.status === 'extracted' && Number(used.cooldown_until) > now + 300_000);
         if (!allowBypass) {
           return {
             ok: false,
@@ -806,7 +808,7 @@ export class ToingDb {
     };
   }
 
-  isPhoneBlocked(rawPhone, now = Date.now(), { ignoreAlreadyRegistered = false, service = 'toing' } = {}) {
+  isPhoneBlocked(rawPhone, now = Date.now(), { ignoreAlreadyRegistered = false, bypassLegacyExtracted = false, service = 'toing' } = {}) {
     const phone = normalizePhone10(rawPhone);
     if (!phone) return true;
     const svc = normalizeService(service);
@@ -814,7 +816,8 @@ export class ToingDb {
       .prepare('SELECT cooldown_until, status FROM used_numbers WHERE phone = ? AND service = ?')
       .get(phone, svc);
     if (used && Number(used.cooldown_until) > now) {
-      const allowBypass = Boolean(ignoreAlreadyRegistered) && used.status === 'already_registered';
+      const allowBypass = (Boolean(ignoreAlreadyRegistered) && used.status === 'already_registered')
+        || (Boolean(bypassLegacyExtracted) && used.status === 'extracted' && Number(used.cooldown_until) > now + 300_000);
       if (!allowBypass) return true;
     }
     const claim = this.db.prepare('SELECT expires_at FROM active_claims WHERE phone = ?').get(phone);

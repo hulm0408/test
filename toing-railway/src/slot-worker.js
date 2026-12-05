@@ -454,6 +454,7 @@ export class SlotWorker {
       const lockRes = this.db.tryClaimPhone(phone, this.account.id, {
         ttlMs: cfg.claimLockTtlMs,
         ignoreAlreadyRegistered,
+        bypassLegacyExtracted: this._providerTag() === 'blinkit_plus',
         // Per-service cooldown: Toing ka block Blinkit ko nahi roktA, ulta bhi.
         service: this._providerTag(),
       });
@@ -611,7 +612,7 @@ export class SlotWorker {
           this.db.markNumberUsed(skippedPhone, {
             status: 'already_registered',
             slotId: this.account.id,
-            cooldownDays: cfg.usedCooldownDays,
+            cooldownDays: this._providerTag() === 'blinkit_plus' ? 0.002 : cfg.usedCooldownDays,
             source: 'toing_check',
             service: this._providerTag(),
           });
@@ -683,7 +684,7 @@ export class SlotWorker {
           this.db.markNumberUsed(skippedPhone, {
             status: 'already_registered',
             slotId: this.account.id,
-            cooldownDays: cfg.usedCooldownDays,
+            cooldownDays: this._providerTag() === 'blinkit_plus' ? 0.002 : cfg.usedCooldownDays,
             source: 'provider_skip',
             service: this._providerTag(),
           });
@@ -707,7 +708,7 @@ export class SlotWorker {
           this.db.markNumberUsed(skippedPhone, {
             status: 'already_registered',
             slotId: this.account.id,
-            cooldownDays: cfg.usedCooldownDays,
+            cooldownDays: this._providerTag() === 'blinkit_plus' ? 0.002 : cfg.usedCooldownDays,
             source: 'toing_send_otp',
             service: this._providerTag(),
           });
@@ -823,7 +824,8 @@ export class SlotWorker {
           this.db.recordMetric(this.account.id, 'otp_timeout', Date.now() - cycleStart);
           this.lastError = `OTP timeout on ${timedOutPhone}`;
           const elapsedSec = ((Date.now() - otpStartedAt) / 1000).toFixed(1);
-          const coolMin = Number(cfg.otpTimeoutCooldownMin ?? 10);
+          const rawCoolMin = Number(cfg.otpTimeoutCooldownMin ?? 10);
+          const coolMin = this._providerTag() === 'blinkit_plus' ? Math.min(rawCoolMin, 3) : rawCoolMin;
           if (coolMin > 0) {
             this.db.markNumberUsed(timedOutPhone, {
               status: 'otp_timeout_cool',
@@ -878,7 +880,8 @@ export class SlotWorker {
           this.db.recordMetric(this.account.id, 'otp_timeout', Date.now() - cycleStart);
           this.lastError = `OTP timeout on ${timedOutPhone}`;
           const elapsedSec = ((Date.now() - otpStartedAt) / 1000).toFixed(1);
-          const coolMin = Number(cfg.otpTimeoutCooldownMin ?? 10);
+          const rawCoolMin = Number(cfg.otpTimeoutCooldownMin ?? 10);
+          const coolMin = this._providerTag() === 'blinkit_plus' ? Math.min(rawCoolMin, 3) : rawCoolMin;
           const gotCode = Boolean(otpRes?.ok && otpRes?.code);
           // Sirf refresh attempts asli signal hai — wall-clock nahi. Mock/slow
           // CI me time kam ho sakta hai, par 0 refreshes ka matlab pakka hai ki
@@ -1139,7 +1142,7 @@ export class SlotWorker {
         // Filename provider se — Blinkit bana to blinkit-*.json
         fileName: `${this._providerTag()}-${lockedPhone}.json`,
         deliveryChatId: cfg.deliveryChatId || cfg.primaryOwnerId,
-        cooldownDays: cfg.usedCooldownDays,
+        cooldownDays: this._providerTag() === 'blinkit_plus' ? 0.002 : cfg.usedCooldownDays,
         durationMs,
       });
 
