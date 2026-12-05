@@ -714,7 +714,7 @@ export class ToingDb {
         .get(phone, svc);
       if (used && Number(used.cooldown_until) > now) {
         const allowBypass = (Boolean(ignoreAlreadyRegistered) && used.status === 'already_registered')
-          || (Boolean(bypassLegacyExtracted) && used.status === 'extracted' && Number(used.cooldown_until) > now + 300_000);
+          || (Boolean(bypassLegacyExtracted) && used.status === 'extracted' && Number(used.cooldown_until) > now + 7_200_000);
         if (!allowBypass) {
           return {
             ok: false,
@@ -817,7 +817,7 @@ export class ToingDb {
       .get(phone, svc);
     if (used && Number(used.cooldown_until) > now) {
       const allowBypass = (Boolean(ignoreAlreadyRegistered) && used.status === 'already_registered')
-        || (Boolean(bypassLegacyExtracted) && used.status === 'extracted' && Number(used.cooldown_until) > now + 300_000);
+        || (Boolean(bypassLegacyExtracted) && used.status === 'extracted' && Number(used.cooldown_until) > now + 7_200_000);
       if (!allowBypass) return true;
     }
     const claim = this.db.prepare('SELECT expires_at FROM active_claims WHERE phone = ?').get(phone);

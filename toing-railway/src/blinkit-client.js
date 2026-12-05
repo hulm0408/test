@@ -113,6 +113,7 @@ export class BlinkitClient {
     this.targetAccountsLimit = Math.max(0, Number(targetAccountsLimit || (this.mode === 'plus' ? 200 : 0)));
     this.lastAccountCount = 0;
     this._lastCountAt = 0;
+    this.liveMobiles = new Set();
     this.accessKey = this._resolveKey();
     this.fetchImpl = fetchImpl || globalThis.fetch;
     this.logger = logger;
@@ -359,6 +360,20 @@ export class BlinkitClient {
     return { ok: true, data: res.data, link };
   }
 
+  hasLiveAccount(mobile) {
+    const p = normPhone(mobile);
+    return Boolean(p && this.liveMobiles?.has(p));
+  }
+
+  _syncLiveMobiles(accounts = []) {
+    const next = new Set();
+    for (const a of accounts) {
+      const p = normPhone(a?.mobile || a?.phone);
+      if (p) next.add(p);
+    }
+    this.liveMobiles = next;
+  }
+
   isTargetReached() {
     return this.targetAccountsLimit > 0 && this.lastAccountCount >= this.targetAccountsLimit;
   }
@@ -374,6 +389,7 @@ export class BlinkitClient {
       { method: 'GET', timeoutMs: this.timeouts.exportMs, retries: 1 },
     ));
     if (res.ok && Array.isArray(res.data?.accounts)) {
+      this._syncLiveMobiles(res.data.accounts);
       this.lastAccountCount = res.data.accounts.length;
       this._lastCountAt = Date.now();
     }
@@ -395,6 +411,7 @@ export class BlinkitClient {
       ));
 
       if (resAcc.ok && Array.isArray(resAcc.data?.accounts)) {
+        this._syncLiveMobiles(resAcc.data.accounts);
         this.lastAccountCount = resAcc.data.accounts.length;
         this._lastCountAt = Date.now();
         const match = resAcc.data.accounts.find((a) => normPhone(a?.mobile || a?.phone) === phone);

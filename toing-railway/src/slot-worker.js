@@ -455,9 +455,16 @@ export class SlotWorker {
       const lockRes = this.db.tryClaimPhone(phone, this.account.id, {
         ttlMs: cfg.claimLockTtlMs,
         ignoreAlreadyRegistered,
+        bypassLegacyExtracted: this._providerTag() === 'blinkit_plus',
         // Per-service cooldown: Toing ka block Blinkit ko nahi roktA, ulta bhi.
         service: this._providerTag(),
       });
+      if (lockRes.ok && this._providerTag() === 'blinkit_plus' && this.toingClient.hasLiveAccount?.(phone)) {
+        try { this.db.releaseClaim(phone, this.account.id); } catch { /* ignore */ }
+        excludeSet.add(phone);
+        this._rememberExclude(phone);
+        continue;
+      }
       if (lockRes.ok) {
         this._rememberExclude(phone);
         return { ok: true, phone, card: claimRes.card, reusedOnScreen: Boolean(claimRes.reusedOnScreen) };
@@ -612,7 +619,7 @@ export class SlotWorker {
           this.db.markNumberUsed(skippedPhone, {
             status: 'already_registered',
             slotId: this.account.id,
-            cooldownDays: cfg.usedCooldownDays,
+            cooldownDays: this._providerTag() === 'blinkit_plus' ? (2 / 24) : cfg.usedCooldownDays,
             source: 'toing_check',
             service: this._providerTag(),
           });
@@ -684,7 +691,7 @@ export class SlotWorker {
           this.db.markNumberUsed(skippedPhone, {
             status: 'already_registered',
             slotId: this.account.id,
-            cooldownDays: cfg.usedCooldownDays,
+            cooldownDays: this._providerTag() === 'blinkit_plus' ? (2 / 24) : cfg.usedCooldownDays,
             source: 'provider_skip',
             service: this._providerTag(),
           });
@@ -708,7 +715,7 @@ export class SlotWorker {
           this.db.markNumberUsed(skippedPhone, {
             status: 'already_registered',
             slotId: this.account.id,
-            cooldownDays: cfg.usedCooldownDays,
+            cooldownDays: this._providerTag() === 'blinkit_plus' ? (2 / 24) : cfg.usedCooldownDays,
             source: 'toing_send_otp',
             service: this._providerTag(),
           });
@@ -1142,7 +1149,7 @@ export class SlotWorker {
         // Filename provider se — Blinkit bana to blinkit-*.json
         fileName: `${this._providerTag()}-${lockedPhone}.json`,
         deliveryChatId: cfg.deliveryChatId || cfg.primaryOwnerId,
-        cooldownDays: cfg.usedCooldownDays,
+        cooldownDays: this._providerTag() === 'blinkit_plus' ? (2 / 24) : cfg.usedCooldownDays,
         durationMs,
       });
 
