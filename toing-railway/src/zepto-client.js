@@ -300,7 +300,8 @@ export class ZeptoClient {
     const res = await this._slot(() => this._request('/api/login/otp', {
       method: 'POST',
       body: { mobile: phone },
-      timeoutMs: this.timeouts.sendMs,
+      timeoutMs: Math.min(this.timeouts.sendMs, 8_000),
+      retries: 0,
     }));
 
     this.metrics.sendOtp += 1;
