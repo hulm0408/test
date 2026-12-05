@@ -1091,6 +1091,7 @@ export class TelegramSlotClient {
     baseline = null,
     timeoutMs = 30_000,
     refreshMs = 2_200,
+    maxRefreshes = 5,
     acceptAnyAfterMs: acceptAnyOverrideMs = null,
     shouldAbort = null,
     // Active provider (toing / blinkit / zepto). Doosre brand ka OTP card
@@ -1167,16 +1168,20 @@ export class TelegramSlotClient {
           if (shouldAbort?.() || Date.now() >= deadline) break;
 
           const now = Date.now();
-          if (now - lastRefreshAt >= currentRefreshMs) {
-            lastRefreshAt = now;
-            attempts += 1;
+          if (attempts < maxRefreshes && (now - lastRefreshAt >= currentRefreshMs)) {
+            let refreshed = false;
             try {
-              await this._refreshOtpChatUnlocked(cleanPhone, attempts, shouldAbort);
+              const res = await this._refreshOtpChatUnlocked(cleanPhone, attempts + 1, shouldAbort);
+              refreshed = Boolean(res?.ok !== false);
             } catch (err) {
               lastError = err;
               if (/FLOOD_WAIT|PEER_FLOOD|AUTH_KEY|SESSION_REVOKED|USER_DEACTIVATED|CHAT_WRITE_FORBIDDEN/i.test(String(err?.message || err))) {
                 throw err;
               }
+            } finally {
+              // Next refresh timer starts & count increments ONLY AFTER this refresh finishes
+              lastRefreshAt = Date.now();
+              if (refreshed) attempts += 1;
             }
           }
 
