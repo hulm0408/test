@@ -1230,6 +1230,29 @@ export class TelegramSlotClient {
                 elapsedMs: Date.now() - startedAt,
               };
             }
+            // Diagnostic: log why top recent message(s) were not accepted on timeout
+            try {
+              const rawMsgs = await this._getMessagesCachedOrFetchUnlocked({ limit: 3, forceFetch: false });
+              const diag = rawMsgs.slice(0, 2).map((m) => {
+                const txt = messageText(m);
+                const p = parseTelegramOtpMessage(m);
+                const ts = Math.max(messageDateMs(m), messageEditMs(m));
+                const idKey = p?.code ? `tg:${messageId(m)}:${messageEditMs(m)}:${p.signature}` : '';
+                const isNew = p?.code ? candidateIsNew({ message: m, parsed: p, ts, messageId: messageId(m), idKey }, normBaseline) : false;
+                return {
+                  id: messageId(m),
+                  editMs: messageEditMs(m),
+                  pPhone: p?.phone || '',
+                  pSender: p?.sender || '',
+                  pCode: p?.code || '',
+                  via: p?.via || '',
+                  foreign: p?.code ? (isForeignProviderSender(p.sender || '', provider) || isForeignProviderSender(txt, provider)) : false,
+                  isNew,
+                  snip: txt.replace(/\s+/g, ' ').slice(0, 140),
+                };
+              });
+              console.warn(`[OTP_TIMEOUT_DIAG] phone=${cleanPhone} cur=${this.currentPhone} prov=${provider} afterMs=${normBaseline.afterMs} bCodes=${[...normBaseline.codes].join(',')} diag=${JSON.stringify(diag)}`);
+            } catch {}
           } catch {}
         }
 
