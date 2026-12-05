@@ -509,8 +509,13 @@ export class SlotWorker {
 
     try {
       if (this.toingClient.isTargetReached?.()) {
-        this.stopRequested = true;
-        return;
+        if (typeof this.toingClient.getAccountCount === 'function') {
+          try { await this.toingClient.getAccountCount({ force: true }); } catch { /* ignore */ }
+        }
+        if (this.toingClient.isTargetReached?.()) {
+          this.stopRequested = true;
+          return;
+        }
       }
       await this._ensureClientConnected();
       if (this._isAborted()) return;

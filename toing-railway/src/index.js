@@ -219,9 +219,11 @@ async function main() {
     onSignupSuccess: ({ slotNo, phone, isNew, durationMs }) => {
       const pTag = String(activeProviderName?.() || 'toing').toUpperCase();
       console.log(`[${pTag} OK] Slot #${slotNo} | ${phone} | ${isNew ? 'NEW' : 'EXISTING'} | ${(durationMs / 1000).toFixed(1)}s`);
-      if (activeProviderName() === 'blinkit_plus' && !blinkitTargetStopTriggered) {
+      if (activeProviderName() === 'blinkit_plus') {
         const cnt = Number(blinkitPlusClient.lastAccountCount || 0);
-        if (cnt >= blinkitPlusClient.targetAccountsLimit) {
+        if (cnt < blinkitPlusClient.targetAccountsLimit) {
+          blinkitTargetStopTriggered = false;
+        } else if (!blinkitTargetStopTriggered) {
           blinkitTargetStopTriggered = true;
           console.log(`[BLINKIT_PLUS] 🎯 Target ${cnt}/${blinkitPlusClient.targetAccountsLimit} accounts reached — auto-stopping all slots!`);
           sendOwnerAlert(`🎯 <b>Blinkit Plus Target Reached!</b>\n\n<b>${cnt}/${blinkitPlusClient.targetAccountsLimit}</b> accounts created on <code>food.thehidden.shop/blinkit</code>.\nAll slots auto-stopped.`);
