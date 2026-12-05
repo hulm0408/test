@@ -996,7 +996,8 @@ export class ToingDb {
 
     const rawJson = JSON.stringify(fileJson, null, 2);
     const safeFileName = String(fileName || '').trim() || `toing-${cleanPhone}.json`;
-    const cooldownUntil = now + Math.max(1, Number(cooldownDays) || 30) * 24 * 60 * 60 * 1000;
+    const cooldownDaysSafe = Math.max(0.01, Number(cooldownDays) || 30);
+    const cooldownUntil = now + Math.round(cooldownDaysSafe * 24 * 60 * 60 * 1000);
     const accountKey = `${provider}_${cleanPhone}`;
 
     const result = this.withTransaction(() => {

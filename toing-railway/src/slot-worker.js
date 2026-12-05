@@ -619,7 +619,7 @@ export class SlotWorker {
           this.db.markNumberUsed(skippedPhone, {
             status: 'already_registered',
             slotId: this.account.id,
-            cooldownDays: this._providerTag() === 'blinkit_plus' ? (2 / 24) : cfg.usedCooldownDays,
+            cooldownDays: this._providerTag() === 'blinkit_plus' ? (1 / 24) : cfg.usedCooldownDays,
             source: 'toing_check',
             service: this._providerTag(),
           });
@@ -691,7 +691,7 @@ export class SlotWorker {
           this.db.markNumberUsed(skippedPhone, {
             status: 'already_registered',
             slotId: this.account.id,
-            cooldownDays: this._providerTag() === 'blinkit_plus' ? (2 / 24) : cfg.usedCooldownDays,
+            cooldownDays: this._providerTag() === 'blinkit_plus' ? (1 / 24) : cfg.usedCooldownDays,
             source: 'provider_skip',
             service: this._providerTag(),
           });
@@ -715,7 +715,7 @@ export class SlotWorker {
           this.db.markNumberUsed(skippedPhone, {
             status: 'already_registered',
             slotId: this.account.id,
-            cooldownDays: this._providerTag() === 'blinkit_plus' ? (2 / 24) : cfg.usedCooldownDays,
+            cooldownDays: this._providerTag() === 'blinkit_plus' ? (1 / 24) : cfg.usedCooldownDays,
             source: 'toing_send_otp',
             service: this._providerTag(),
           });
@@ -1149,7 +1149,7 @@ export class SlotWorker {
         // Filename provider se — Blinkit bana to blinkit-*.json
         fileName: `${this._providerTag()}-${lockedPhone}.json`,
         deliveryChatId: cfg.deliveryChatId || cfg.primaryOwnerId,
-        cooldownDays: this._providerTag() === 'blinkit_plus' ? (2 / 24) : cfg.usedCooldownDays,
+        cooldownDays: this._providerTag() === 'blinkit_plus' ? (1 / 24) : cfg.usedCooldownDays,
         durationMs,
       });
 
