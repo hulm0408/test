@@ -46,10 +46,10 @@ const SPECS = {
   telegramOtpMode:   { bool: true, dflt: false, label: '📨 Telegram Hermes mode (number + OTP Telegram bot se)' },
   telegramOtpTimeoutMs: { min: 5000, max: 180000, dflt: 20000, label: 'Hermes OTP Refresh budget (ms)' },
   telegramOtpRefreshMs: { min: 1000, max: 15000, dflt: 2500, label: 'Hermes Refresh interval (ms)' },
-  // Kaunsa OTP bot — 'hermes' (@HermeshuOTPROBOT), 'hathi' (@Hathi_otp_bot),
+  // Kaunsa OTP bot — 'itryiget' (@its_otp_bot), 'hermes' (@HermeshuOTPROBOT), 'hathi' (@Hathi_otp_bot),
   // 'chauhan' (@HardXotp_Bot) ya 'custom_<hex>' (owner ka Train Custom Bot).
-  otpBotProfile:     { dflt: 'hermes', label: '📨 OTP bot (hermes = @HermeshuOTPROBOT, hathi = @Hathi_otp_bot, chauhan = @HardXotp_Bot, custom_* = aapka trained bot)',
-                       enum: ['hermes', 'hathi', 'chauhan'], allowKnownCustom: true },
+  otpBotProfile:     { dflt: 'itryiget', label: '📨 OTP bot (itryiget = @its_otp_bot, hermes = @HermeshuOTPROBOT, hathi = @Hathi_otp_bot, chauhan = @HardXotp_Bot)',
+                       enum: ['itryiget', 'hermes', 'hathi', 'chauhan'], allowKnownCustom: true },
   toingAccessKey:    { string: true, dflt: 'TNG-6BMI-SHBL-OOLY', label: '🔑 Toing Pro Access Key' },
   toingBaseUrl:      { string: true, dflt: 'https://storelex.store/toing_web', label: '🌐 Toing Pro Base URL' },
   // 🛒 Zepto Pro (storelex.store/zzbot) — owner ka rule: key HAMESHA yehi

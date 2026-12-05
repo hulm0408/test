@@ -1,8 +1,22 @@
 // Pure OTP Bot Profiles (Hathi / Hermes / HardXotp) — zero I/O.
 
-export const OTP_BOT_PROFILE_IDS = ['hathi', 'hermes', 'chauhan'];
+export const OTP_BOT_PROFILE_IDS = ['itryiget', 'hathi', 'hermes', 'chauhan'];
 
 export const OTP_BOT_PROFILES = {
+  itryiget: {
+    id: 'itryiget',
+    label: 'I Try I Get',
+    uiLabel: '⚡ I TRY I GET',
+    emoji: '⚡',
+    username: 'its_otp_bot',
+    claimPreference: ['new', 'find'],
+    refreshRoles: ['refresh'],
+    refreshLabel: 'REFRESH',
+    refreshText: 'Refresh',
+    ignoreRolePatterns: [],
+    extraRoleMatchers: [],
+    startCommand: '/start',
+  },
   hathi: {
     id: 'hathi',
     label: 'Hathi',
@@ -49,7 +63,7 @@ export const OTP_BOT_PROFILES = {
   },
 };
 
-export const DEFAULT_OTP_BOT_PROFILE_ID = 'hathi';
+export const DEFAULT_OTP_BOT_PROFILE_ID = 'itryiget';
 
 const SMALL_CAPS_MAP = {
   'ᴀ': 'A', 'ʙ': 'B', 'ᴄ': 'C', 'ᴅ': 'D', 'ᴇ': 'E', 'ꜰ': 'F', 'ɢ': 'G',

@@ -14,9 +14,23 @@
 //
 // YE FILE PURE HAI (network/session nahi) — isliye test karna aasan hai.
 
-export const OTP_BOT_PROFILE_IDS = ['hermes', 'hathi', 'chauhan'];
+export const OTP_BOT_PROFILE_IDS = ['itryiget', 'hermes', 'hathi', 'chauhan'];
 
 export const OTP_BOT_PROFILES = {
+  itryiget: {
+    id: 'itryiget',
+    label: 'I Try I Get',
+    uiLabel: '⚡ I TRY I GET',
+    emoji: '⚡',
+    username: 'its_otp_bot',
+    claimPreference: ['new', 'find'],
+    refreshRoles: ['refresh'],
+    refreshLabel: 'REFRESH',
+    refreshText: 'Refresh',
+    ignoreRolePatterns: [],
+    startCommand: '/start',
+    hint: 'FIND NUMBER → card → OTP SHOWN → REFRESH',
+  },
   hermes: {
     id: 'hermes',
     label: 'Hermes',
@@ -76,7 +90,7 @@ export const OTP_BOT_PROFILES = {
   },
 };
 
-export const DEFAULT_OTP_BOT_PROFILE_ID = 'hermes';
+export const DEFAULT_OTP_BOT_PROFILE_ID = 'itryiget';
 
 // ---------------------------------------------------------------------------
 // 🎓 CUSTOM BOT PROFILES — owner UI se add/train kiye gaye bots.
