@@ -645,10 +645,12 @@ export class SlotWorker {
 
       let otpSessionRelease = null;
       if (typeof this.toingClient.acquireOtpSessionLock === 'function') {
+        this._setStage('queuing_otp', lockedPhone);
         otpSessionRelease = await this.toingClient.acquireOtpSessionLock({
           shouldAbort: () => this._isAborted(),
         });
         if (this._isAborted()) return;
+        this._setStage('sending_otp', lockedPhone);
       }
 
       let sendRes;
@@ -791,11 +793,11 @@ export class SlotWorker {
       // If a stray/wrong 6-digit SMS code (e.g. from another app on a shared SIM) gets rejected
       // while >= 5s remain in the OTP budget, reject that code and keep waiting for the real Swiggy OTP!
       const rawOtpBudgetMs = Math.max(4_000, Number(cfg.otpTimeoutMs) || 30_000);
-      // In serialized Zepto mode (1 key), cap dead-SIM wait at 12s so one dead SIM
-      // never stalls all 15 slots for 30s.
-      const otpBudgetMs = otpSessionRelease ? Math.min(rawOtpBudgetMs, 12_000) : rawOtpBudgetMs;
+      // In serialized Zepto mode (1 key), cap dead-SIM wait at 9s so one dead SIM
+      // never stalls all 15 slots.
+      const otpBudgetMs = otpSessionRelease ? Math.min(rawOtpBudgetMs, 9_000) : rawOtpBudgetMs;
       const effectiveRefreshMs = otpSessionRelease
-        ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 1_200)
+        ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 1_000)
         : cfg.otpRefreshMs;
       const otpStartedAt = Date.now();
       const otpDeadline = otpStartedAt + otpBudgetMs;
