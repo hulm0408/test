@@ -643,12 +643,22 @@ export class SlotWorker {
 
       const isNew = Boolean(checkRes?.isNew);
 
-      console.log(`[Slot #${this.account.slotNo}] 📨 SEND_OTP ${lockedPhone} | ${isNew ? 'FRESH ✅' : 'EXISTING ✅'} | bot=${this.otpBotProfile}${claimed.reusedOnScreen ? ' (on-screen)' : ''}`);
+      let otpSessionRelease = null;
+      if (typeof this.toingClient.acquireOtpSessionLock === 'function') {
+        otpSessionRelease = await this.toingClient.acquireOtpSessionLock({
+          shouldAbort: () => this._isAborted(),
+        });
+        if (this._isAborted()) return;
+      }
 
-      const sendRes = await this.toingClient.sendOtp(lockedPhone, {
-        shouldAbort: () => this._isAborted(),
-        preferredKey: checkRes?.key || '',
-      });
+      let sendRes;
+      try {
+        console.log(`[Slot #${this.account.slotNo}] 📨 SEND_OTP ${lockedPhone} | ${isNew ? 'FRESH ✅' : 'EXISTING ✅'} | bot=${this.otpBotProfile}${claimed.reusedOnScreen ? ' (on-screen)' : ''}`);
+
+        sendRes = await this.toingClient.sendOtp(lockedPhone, {
+          shouldAbort: () => this._isAborted(),
+          preferredKey: checkRes?.key || '',
+        });
       if (sendRes.aborted || this._isAborted()) return;
 
       if (!sendRes.ok) {
@@ -952,6 +962,9 @@ export class SlotWorker {
           );
         }
         return;
+      }
+      } finally {
+        try { otpSessionRelease?.(); } catch { /* ignore */ }
       }
 
       let activeSendRes = sendRes;

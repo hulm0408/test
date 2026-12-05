@@ -197,11 +197,13 @@ async function main() {
       exportAccount: (...a) => activeProvider().exportAccount(...a),
       deleteStart: (...a) => activeProvider().deleteStart?.(...a),
       deleteConfirm: (...a) => activeProvider().deleteConfirm?.(...a),
+      acquireOtpSessionLock: (...a) => activeProvider().acquireOtpSessionLock?.(...a),
       getStats: () => activeProvider().getStats?.(),
     },
     getRuntimeConfig,
     onSignupSuccess: ({ slotNo, phone, isNew, durationMs }) => {
-      console.log(`[Toing OK] Slot #${slotNo} | ${phone} | ${isNew ? 'NEW' : 'EXISTING'} | ${(durationMs / 1000).toFixed(1)}s`);
+      const pTag = String(activeProviderName?.() || 'toing').toUpperCase();
+      console.log(`[${pTag} OK] Slot #${slotNo} | ${phone} | ${isNew ? 'NEW' : 'EXISTING'} | ${(durationMs / 1000).toFixed(1)}s`);
     },
     onSlotAlert: ({ slotNo, label, severity, code, message }) => {
       const icon = severity === 'dead' ? '⛔' : '⏳';

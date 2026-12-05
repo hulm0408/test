@@ -121,6 +121,7 @@ export class ZeptoClient {
     };
     this._active = 0;
     this._queue = [];
+    this._otpSessionQueues = new Map();
     this.metrics = {
       requests: 0, ok: 0, failed: 0, rateLimited: 0,
       sendOtp: 0, verifyOtp: 0, exportOk: 0, alreadyRegistered: 0,
@@ -158,6 +159,35 @@ export class ZeptoClient {
 
   _log(level, msg) {
     try { this.logger?.[level]?.(`[Zepto] ${msg}`); } catch { /* ignore */ }
+  }
+
+  // ── OTP session lock (per x-user-key) ─────────────────────────────────────
+  // storelex.store/zzbot /api/login/verify takes ONLY { otp } (no mobile),
+  // so the server keeps ONE pending login number per x-user-key. Serializing
+  // sendOtp -> waitForOtp -> verifyOtp per key prevents parallel slots from
+  // overwriting each other's pending number ("Failed to verify OTP.").
+  async acquireOtpSessionLock({ shouldAbort = null } = {}) {
+    const key = this.refreshKey() || 'default';
+    const prev = this._otpSessionQueues.get(key) || Promise.resolve();
+    let releaseFn;
+    const next = new Promise((resolve) => { releaseFn = resolve; });
+    const chained = prev.then(() => next, () => next);
+    this._otpSessionQueues.set(key, chained);
+    await prev;
+    if (shouldAbort?.()) {
+      releaseFn();
+      if (this._otpSessionQueues.get(key) === chained) this._otpSessionQueues.delete(key);
+      return null;
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      releaseFn();
+      if (this._otpSessionQueues.get(key) === chained) {
+        this._otpSessionQueues.delete(key);
+      }
+    };
   }
 
   // ── concurrency gate ─────────────────────────────────────────────────────
