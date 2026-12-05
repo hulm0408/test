@@ -315,8 +315,8 @@ export function parseOtpBotText(text = '') {
     .replace(/^[{([<>\s]+|[\]})<>\s,;:]+$/g, '')
     .slice(0, 80);
 
-  const senderMatch = normalized.match(/LAST\s+SMS\s*(?:[:\-]\s*)?[\[({\u003e]\s*([^\]\)}\n\u003c]+)\s*[\])}]/i)
-    || normalized.match(/LAST\s+SMS\s*(?:FROM\s*)?[:\-]\s*([A-Za-z0-9][A-Za-z0-9 ._-]{1,79})/i)
+  const senderMatch = normalized.match(/(?:LAST|NEW)\s+SMS\s*(?:[:\-]\s*)?[\[({\u003e]\s*([^\]\)}\n\u003c]+)\s*[\])}]/i)
+    || normalized.match(/(?:LAST|NEW)\s+SMS\s*(?:FROM\s*)?[:\-]\s*([A-Za-z0-9][A-Za-z0-9 ._-]{1,79})/i)
     || normalized.match(/(?:^|\n)\s*(?:SENDER|FROM)\s*[:\-]\s*([A-Za-z0-9][A-Za-z0-9 ._-]{1,79})/i)
     || normalized.match(/[\[({\u003e]\s*([A-Z0-9._-]*(?:SWIGGY|SWI-GY|SWGTNS|TOING|BLINKIT|BLNKIT)[A-Z0-9._-]*)\s*[\])}]/i)
     // Sender tag strict patterns se chhoot sakta hai (typo, fancy text). Fallback:
