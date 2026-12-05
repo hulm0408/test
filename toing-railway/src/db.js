@@ -295,6 +295,15 @@ export class ToingDb {
         this.db.prepare("UPDATE settings SET value = 'itryiget' WHERE key IN ('default_otp_bot', 'otp_bot_profile') AND value IN ('hathi', 'hermes', '')").run();
         this.db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('migrated_to_itryiget_v1', '1')").run();
       }
+      const migratedBlinkit = this.db.prepare("SELECT value FROM settings WHERE key = 'migrated_to_blinkit_hidden_v1'").get();
+      if (!migratedBlinkit) {
+        const nowTs = Date.now();
+        this.db.prepare("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('otp_provider', 'blinkit', ?)").run(nowTs);
+        this.db.prepare("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('blinkit_base_url', 'https://food.thehidden.shop/blinkit', ?)").run(nowTs);
+        this.db.prepare("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('blinkit_access_key', '6484999726', ?)").run(nowTs);
+        this.db.prepare("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('skip_registered', '0', ?)").run(nowTs);
+        this.db.prepare("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('migrated_to_blinkit_hidden_v1', '1', ?)").run(nowTs);
+      }
     } catch {}
   }
 

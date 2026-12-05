@@ -508,6 +508,10 @@ export class SlotWorker {
     this._lastCycleWasFastSkip = false;
 
     try {
+      if (this.toingClient.isTargetReached?.()) {
+        this.stopRequested = true;
+        return;
+      }
       await this._ensureClientConnected();
       if (this._isAborted()) return;
 

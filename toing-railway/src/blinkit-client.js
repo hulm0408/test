@@ -23,8 +23,9 @@
 // Auth: har request me header `x-user-key: <BLKP-...>`. Key kabhi log nahi.
 
 const DEFAULTS = {
-  baseUrl: 'https://storelex.store/webapp',
-  accessKey: 'BLKP-SP08-IYFV-BISB-Y5KL',
+  baseUrl: 'https://food.thehidden.shop/blinkit',
+  accessKey: '6484999726',
+  targetAccountsLimit: 200,
 };
 
 const TRANSIENT_RE = /(expecting value|timed?\s*out|timeout|socket|econnreset|etimedout|enotfound|fetch failed|network)/i;
@@ -91,18 +92,21 @@ export class BlinkitClient {
   constructor({
     baseUrl = DEFAULTS.baseUrl,
     accessKey = DEFAULTS.accessKey,
+    targetAccountsLimit = DEFAULTS.targetAccountsLimit,
     fetchImpl = null,
     logger = null,
     timeouts = {},
-    concurrency = 12,
+    concurrency = 15,
     getAccessKey = null,
+    getBaseUrl = null,
   } = {}) {
     this.baseUrl = String(baseUrl || DEFAULTS.baseUrl).replace(/\/+$/, '');
-    // LIVE key: `/setkey` (ya key panel) se key badalte hi agli request usi
-    // nayi key se jati hai — restart ki zarurat nahi. `getAccessKey` diya ho
-    // to wo hamesha jeetta hai; warna static `accessKey`.
-    this._staticAccessKey = String(accessKey || '').trim();
+    this._staticAccessKey = String(accessKey || DEFAULTS.accessKey).trim();
     this._getAccessKey = typeof getAccessKey === 'function' ? getAccessKey : null;
+    this._getBaseUrl = typeof getBaseUrl === 'function' ? getBaseUrl : null;
+    this.targetAccountsLimit = Math.max(1, Number(targetAccountsLimit) || 200);
+    this.lastAccountCount = 0;
+    this._lastCountAt = 0;
     this.accessKey = this._resolveKey();
     this.fetchImpl = fetchImpl || globalThis.fetch;
     this.logger = logger;
@@ -164,10 +168,18 @@ export class BlinkitClient {
     }
   }
 
+  _resolveBaseUrl() {
+    let b = '';
+    try {
+      if (this._getBaseUrl) b = String(this._getBaseUrl() || '').trim();
+    } catch { /* ignore */ }
+    return (b || this.baseUrl || DEFAULTS.baseUrl).replace(/\/+$/, '');
+  }
+
   async _request(path, { method = 'POST', body, timeoutMs = 25_000, retries = 1 } = {}) {
     // Live key — panel se key badli to agli request nayi key se jayegi.
     this.refreshKey();
-    const url = `${this.baseUrl}${path}`;
+    const url = `${this._resolveBaseUrl()}${path}`;
     for (let attempt = 0; attempt <= retries; attempt++) {
       const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
       const timer = setTimeout(() => { try { ctrl?.abort(); } catch { /* ignore */ } }, timeoutMs);
@@ -262,25 +274,21 @@ export class BlinkitClient {
       return { ok: false, keyInvalid: true, reason: key.reason || 'Blinkit access key invalid' };
     }
 
-    const res = await this._slot(() => this._request('/api/login/send-otp', {
+    // Always pass force_sms: true so already-registered numbers are NEVER skipped
+    let res = await this._slot(() => this._request('/api/login/send-otp', {
       method: 'POST',
-      body: { mobile: phone },
+      body: { mobile: phone, force_sms: true },
       timeoutMs: this.timeouts.sendMs,
     }));
 
     this.metrics.sendOtp += 1;
 
-    // ⚡ OWNER RULE: already registered → OTP bekar, number SKIP.
-    // `alreadyRegistered: true` par engine number chhod deta hai (retry nahi).
-    if (detectAlreadyRegistered(res.data)) {
-      this.metrics.alreadyRegistered += 1;
-      return {
-        ok: false,
-        alreadyRegistered: true,
-        skip: true,
-        status: res.status,
-        reason: 'Blinkit: number already registered — OTP nahi bheja, skip',
-      };
+    if (res.ok && res.data?.success && res.data?.is_old && !res.data?.sms_sent) {
+      res = await this._slot(() => this._request('/api/login/send-otp', {
+        method: 'POST',
+        body: { mobile: phone, force_sms: true },
+        timeoutMs: this.timeouts.sendMs,
+      }));
     }
 
     if (!res.ok || res.data?.success === false) {
@@ -295,6 +303,7 @@ export class BlinkitClient {
 
     return {
       ok: true,
+      isNew: !res.data?.is_old,
       sid: String(res.data?.sid || ''),
       tid: String(res.data?.tid || ''),
       deviceId: String(res.data?.device_id || res.data?.deviceId || ''),
@@ -333,38 +342,86 @@ export class BlinkitClient {
     return { ok: true, data: res.data, link };
   }
 
+  isTargetReached() {
+    return this.lastAccountCount >= this.targetAccountsLimit;
+  }
+
+  async getAccountCount({ force = false } = {}) {
+    if (!force && (Date.now() - this._lastCountAt) < 2_500 && this.lastAccountCount > 0) {
+      return this.lastAccountCount;
+    }
+    this.refreshKey();
+    const key = encodeURIComponent(this.accessKey);
+    const res = await this._slot(() => this._request(
+      `/api/login/accounts/${key}`,
+      { method: 'GET', timeoutMs: this.timeouts.exportMs, retries: 1 },
+    ));
+    if (res.ok && Array.isArray(res.data?.accounts)) {
+      this.lastAccountCount = res.data.accounts.length;
+      this._lastCountAt = Date.now();
+    }
+    return this.lastAccountCount;
+  }
+
   // ── exportAccount ───────────────────────────────────────────────────────
-  // GET /api/login/export?mobile=... → session JSON
+  // food.thehidden.shop/blinkit: GET /api/login/accounts/<key> -> session_data.access_token
   async exportAccount(mobile, { otpState = {}, shouldAbort = null } = {}) {
     if (shouldAbort?.()) return { ok: false, aborted: true };
     const phone = normPhone(mobile);
+    this.refreshKey();
+    const key = encodeURIComponent(this.accessKey);
 
-    // 3 retries — verified account kabhi export glitch se na jaye
-    const res = await this._slot(() => this._request(
-      `/api/login/export?mobile=${encodeURIComponent(phone)}`,
+    const resAcc = await this._slot(() => this._request(
+      `/api/login/accounts/${key}`,
       { method: 'GET', timeoutMs: this.timeouts.exportMs, retries: 3 },
     ));
 
+    if (resAcc.ok && Array.isArray(resAcc.data?.accounts)) {
+      this.lastAccountCount = resAcc.data.accounts.length;
+      this._lastCountAt = Date.now();
+      const match = resAcc.data.accounts.find((a) => normPhone(a?.mobile || a?.phone) === phone);
+      if (match && typeof match === 'object') {
+        const sess = (match.session_data && typeof match.session_data === 'object') ? match.session_data : {};
+        const merged = { ...match, ...sess, mobile: phone };
+        this.metrics.exportOk += 1;
+        return {
+          ok: true,
+          fallback: false,
+          accountCount: this.lastAccountCount,
+          exportObj: this._shapeExport(merged, phone, otpState),
+        };
+      }
+    }
+
+    // Fallback: /api/login/export
+    const res = await this._slot(() => this._request(
+      `/api/login/export?mobile=${encodeURIComponent(phone)}`,
+      { method: 'GET', timeoutMs: this.timeouts.exportMs, retries: 2 },
+    ));
+
     if (res.ok) {
-      const raw = res.data?.export ?? res.data;
+      const raw = res.data?.accounts ?? res.data?.export ?? res.data;
       const pick = Array.isArray(raw)
         ? (raw.find((a) => normPhone(a?.mobile || a?.phone) === phone) || raw[0])
         : raw;
 
       if (pick && typeof pick === 'object') {
+        const sess = (pick.session_data && typeof pick.session_data === 'object') ? pick.session_data : {};
+        const merged = { ...pick, ...sess, mobile: phone };
         this.metrics.exportOk += 1;
         return {
           ok: true,
           fallback: false,
-          exportObj: this._shapeExport(pick, phone, otpState),
+          accountCount: this.lastAccountCount,
+          exportObj: this._shapeExport(merged, phone, otpState),
         };
       }
     }
 
-    // Verified session file phir bhi banani hai — minimal shape
     return {
       ok: true,
       fallback: true,
+      accountCount: this.lastAccountCount,
       reason: cleanText(res.data?.error || res.data?.detail || `export HTTP ${res.status}`, 140),
       exportObj: this._shapeExport({}, phone, otpState),
     };
@@ -389,18 +446,14 @@ export class BlinkitClient {
   }
 
   _shapeExport(raw, phone, otpState = {}) {
+    const token = this._extractAccessToken(raw, otpState);
     return {
-      provider: 'blinkit',
       mobile: normPhone(raw.mobile || raw.phone || phone),
-      name: String(raw.name || raw.customer_name || raw.userName || '').trim(),
-      token: this._extractAccessToken(raw, otpState),
-      sid: String(raw.sid || raw.session_id || otpState.sid || '').trim(),
-      tid: String(raw.tid || raw.transaction_id || otpState.tid || '').trim(),
-      deviceId: String(raw.deviceId || raw.device_id || otpState.deviceId || '').trim(),
-      customerId: String(
-        raw.customerId || raw.customer_id || raw.userId || raw.user_id || '',
-      ).trim(),
-      ...(raw.link || raw.session_link ? { link: String(raw.link || raw.session_link) } : {}),
+      access_token: token,
+      provider: 'blinkit',
+      ...(raw.name || raw.customer_name || raw.userName ? { name: String(raw.name || raw.customer_name || raw.userName).trim() } : {}),
+      ...(raw.device_id || raw.deviceId || otpState.deviceId ? { device_id: String(raw.device_id || raw.deviceId || otpState.deviceId).trim() } : {}),
+      ...(raw.customer_id || raw.customerId || raw.user_id || raw.userId ? { user_id: String(raw.customer_id || raw.customerId || raw.user_id || raw.userId).trim() } : {}),
     };
   }
 

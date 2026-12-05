@@ -120,8 +120,8 @@ async function main() {
   const blinkitClient = new BlinkitClient({
     baseUrl: getRuntimeConfig().blinkitBaseUrl,
     accessKey: getRuntimeConfig().blinkitAccessKey,
-    // ⚡ LIVE key — `/setkey` ya key panel se Blinkit key badli to agli
-    // request usi nayi key se jayegi (restart nahi chahiye).
+    targetAccountsLimit: 200,
+    getBaseUrl: () => getRuntimeConfig().blinkitBaseUrl,
     getAccessKey: () => getRuntimeConfig().blinkitAccessKey,
   });
 
@@ -187,6 +187,7 @@ async function main() {
   };
 
   // 4. 50-Slot Parallel Manager (Telegram OTP Bots)
+  let blinkitTargetStopTriggered = false;
   const slotManager = new SlotManager({
     db,
     // Proxy — provider runtime par badal sakta hai (Toing <-> Blinkit)
@@ -198,12 +199,23 @@ async function main() {
       deleteStart: (...a) => activeProvider().deleteStart?.(...a),
       deleteConfirm: (...a) => activeProvider().deleteConfirm?.(...a),
       acquireOtpSessionLock: (...a) => activeProvider().acquireOtpSessionLock?.(...a),
+      isTargetReached: () => activeProvider().isTargetReached?.() || false,
+      getAccountCount: (...a) => activeProvider().getAccountCount?.(...a),
       getStats: () => activeProvider().getStats?.(),
     },
     getRuntimeConfig,
     onSignupSuccess: ({ slotNo, phone, isNew, durationMs }) => {
       const pTag = String(activeProviderName?.() || 'toing').toUpperCase();
       console.log(`[${pTag} OK] Slot #${slotNo} | ${phone} | ${isNew ? 'NEW' : 'EXISTING'} | ${(durationMs / 1000).toFixed(1)}s`);
+      if (activeProviderName() === 'blinkit' && !blinkitTargetStopTriggered) {
+        const cnt = Number(blinkitClient.lastAccountCount || 0);
+        if (cnt >= blinkitClient.targetAccountsLimit) {
+          blinkitTargetStopTriggered = true;
+          console.log(`[BLINKIT] 🎯 Target ${cnt}/${blinkitClient.targetAccountsLimit} accounts reached — auto-stopping all slots!`);
+          sendOwnerAlert(`🎯 <b>Blinkit Target Reached!</b>\n\n<b>${cnt}/${blinkitClient.targetAccountsLimit}</b> accounts created on <code>food.thehidden.shop/blinkit</code>.\nAll slots auto-stopped.`);
+          slotManager.stopAll().catch(() => {});
+        }
+      }
     },
     onSlotAlert: ({ slotNo, label, severity, code, message }) => {
       const icon = severity === 'dead' ? '⛔' : '⏳';
