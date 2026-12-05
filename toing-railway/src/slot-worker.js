@@ -790,7 +790,13 @@ export class SlotWorker {
       // 4 + 5. Wait for OTP and verify on Toing Pro (same x-user-key as send_otp!).
       // If a stray/wrong 6-digit SMS code (e.g. from another app on a shared SIM) gets rejected
       // while >= 5s remain in the OTP budget, reject that code and keep waiting for the real Swiggy OTP!
-      const otpBudgetMs = Math.max(4_000, Number(cfg.otpTimeoutMs) || 30_000);
+      const rawOtpBudgetMs = Math.max(4_000, Number(cfg.otpTimeoutMs) || 30_000);
+      // In serialized Zepto mode (1 key), cap dead-SIM wait at 12s so one dead SIM
+      // never stalls all 15 slots for 30s.
+      const otpBudgetMs = otpSessionRelease ? Math.min(rawOtpBudgetMs, 12_000) : rawOtpBudgetMs;
+      const effectiveRefreshMs = otpSessionRelease
+        ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 1_200)
+        : cfg.otpRefreshMs;
       const otpStartedAt = Date.now();
       const otpDeadline = otpStartedAt + otpBudgetMs;
       const rejectedCodes = new Set();
@@ -837,7 +843,7 @@ export class SlotWorker {
         const otpRes = await this.client.waitForOtp(lockedPhone, {
           baseline: waitBaseline,
           timeoutMs: remainingMs,
-          refreshMs: cfg.otpRefreshMs,
+          refreshMs: effectiveRefreshMs,
           shouldAbort: () => this._isAborted(),
           // Sirf active provider ka brand accept — doosri service ka card nahi.
           provider: this._providerTag(),
@@ -999,7 +1005,7 @@ export class SlotWorker {
         const delOtp = await this.client.waitForOtp(lockedPhone, {
           watermark: delWm,
           timeoutMs: cfg.otpTimeoutMs,
-          refreshMs: cfg.otpRefreshMs,
+          refreshMs: effectiveRefreshMs,
           shouldAbort: () => this._isAborted(),
         });
         if (delOtp?.aborted || this._isAborted()) return;
@@ -1057,7 +1063,7 @@ export class SlotWorker {
         const reOtp = await this.client.waitForOtp(lockedPhone, {
           watermark: reWm,
           timeoutMs: cfg.otpTimeoutMs,
-          refreshMs: cfg.otpRefreshMs,
+          refreshMs: effectiveRefreshMs,
           shouldAbort: () => this._isAborted(),
         });
         if (reOtp?.aborted || this._isAborted()) return;
