@@ -71,7 +71,7 @@ export function loadConfig(env = process.env) {
     toingAccessKeys: toingKeys.length ? toingKeys : [DEFAULT_TOING_ACCESS_KEY],
     toingHttpConcurrency: envInt(env, 'TOING_HTTP_CONCURRENCY', 20, 1, 100),
 
-    defaultOtpBot: String(env.DEFAULT_OTP_BOT || 'hathi').trim().toLowerCase(),
+    defaultOtpBot: String(env.DEFAULT_OTP_BOT || 'itryiget').trim().toLowerCase(),
     otpTimeoutMs: envInt(env, 'OTP_TIMEOUT_MS', 30_000, 5_000, 120_000),
     otpRefreshMs: envInt(env, 'OTP_REFRESH_MS', 2_200, 800, 10_000),
     claimTimeoutMs: envInt(env, 'CLAIM_TIMEOUT_MS', 25_000, 4_000, 120_000),

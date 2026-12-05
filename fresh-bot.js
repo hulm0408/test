@@ -2362,7 +2362,8 @@ bot.action('ap_start_toing_pro', async (ctx) => {
     sub('Neeche apna Telegram OTP bot chunein jahan se number aur OTP claim karna hai:'),
   ].join('\n'));
   const rows = [
-    [{ text: '🐘 Hathi OTP Bot (@Hathi_otp_bot)', callback_data: 'ap_start_go_toing_hathi', style: 'success' }],
+    [{ text: '⚡ I TRY I GET (@its_otp_bot)', callback_data: 'ap_start_go_toing_itryiget', style: 'success' }],
+    [{ text: '🐘 Hathi OTP Bot (@Hathi_otp_bot)', callback_data: 'ap_start_go_toing_hathi', style: 'primary' }],
     [{ text: '📨 Hermeshu OTP Bot (@HermeshuOTPROBOT)', callback_data: 'ap_start_go_toing_hermes', style: 'primary' }],
     [{ text: '↩️ Back', callback_data: 'ap_start' }],
   ];
@@ -2393,7 +2394,8 @@ async function showZeptoProScreen(ctx) {
   const rows = [
     [{ text: keySet ? '🔑 Zepto Key (set ✅)' : '🔑 Set Access Key', callback_data: 'ap_zepto_key', style: keySet ? 'success' : 'danger' }],
     ...(keySet ? [
-      [{ text: '🐘 Hathi OTP Bot (@Hathi_otp_bot)', callback_data: 'ap_start_go_zepto_hathi', style: 'success' }],
+      [{ text: '⚡ I TRY I GET (@its_otp_bot)', callback_data: 'ap_start_go_zepto_itryiget', style: 'success' }],
+      [{ text: '🐘 Hathi OTP Bot (@Hathi_otp_bot)', callback_data: 'ap_start_go_zepto_hathi', style: 'primary' }],
       [{ text: '📨 Hermeshu OTP Bot (@HermeshuOTPROBOT)', callback_data: 'ap_start_go_zepto_hermes', style: 'primary' }],
     ] : []),
     [{ text: '↩️ Back', callback_data: 'ap_start' }],
@@ -2426,7 +2428,8 @@ async function showSwiggyProScreen(ctx) {
   const rows = [
     [{ text: keySet ? '🔑 Swiggy Key (set ✅)' : '🔑 Set Access Key', callback_data: 'ap_swiggy_key', style: keySet ? 'success' : 'danger' }],
     ...(keySet ? [
-      [{ text: '🐘 Hathi OTP Bot (@Hathi_otp_bot)', callback_data: 'ap_start_go_swiggy_hathi', style: 'success' }],
+      [{ text: '⚡ I TRY I GET (@its_otp_bot)', callback_data: 'ap_start_go_swiggy_itryiget', style: 'success' }],
+      [{ text: '🐘 Hathi OTP Bot (@Hathi_otp_bot)', callback_data: 'ap_start_go_swiggy_hathi', style: 'primary' }],
       [{ text: '📨 Hermeshu OTP Bot (@HermeshuOTPROBOT)', callback_data: 'ap_start_go_swiggy_hermes', style: 'primary' }],
     ] : []),
     [{ text: '↩️ Back', callback_data: 'ap_start' }],
@@ -2459,7 +2462,8 @@ async function showBlinkitProScreen(ctx) {
   const rows = [
     [{ text: keySet ? '🔑 Blinkit Key (set ✅)' : '🔑 Set Access Key', callback_data: 'ap_blinkit_key', style: keySet ? 'success' : 'danger' }],
     ...(keySet ? [
-      [{ text: '🐘 Hathi OTP Bot (@Hathi_otp_bot)', callback_data: 'ap_start_go_blinkit_hathi', style: 'success' }],
+      [{ text: '⚡ I TRY I GET (@its_otp_bot)', callback_data: 'ap_start_go_blinkit_itryiget', style: 'success' }],
+      [{ text: '🐘 Hathi OTP Bot (@Hathi_otp_bot)', callback_data: 'ap_start_go_blinkit_hathi', style: 'primary' }],
       [{ text: '📨 Hermeshu OTP Bot (@HermeshuOTPROBOT)', callback_data: 'ap_start_go_blinkit_hermes', style: 'primary' }],
     ] : []),
     [{ text: '↩️ Back', callback_data: 'ap_start' }],
@@ -5224,7 +5228,8 @@ bot.on('text', async (ctx) => {
       '',
       'Neeche OTP bot chuno aur batch start karo:',
     ].join('\n')), kb([
-      [{ text: '🐘 Hathi OTP Bot (@Hathi_otp_bot)', callback_data: 'ap_start_go_swiggy_hathi', style: 'success' }],
+      [{ text: '⚡ I TRY I GET (@its_otp_bot)', callback_data: 'ap_start_go_swiggy_itryiget', style: 'success' }],
+      [{ text: '🐘 Hathi OTP Bot (@Hathi_otp_bot)', callback_data: 'ap_start_go_swiggy_hathi', style: 'primary' }],
       [{ text: '📨 Hermeshu OTP Bot (@HermeshuOTPROBOT)', callback_data: 'ap_start_go_swiggy_hermes', style: 'primary' }],
       [{ text: '↩️ Swiggy Pro', callback_data: 'ap_start_swiggy_pro', style: 'primary' }],
     ])).catch(() => {});
@@ -5266,7 +5271,8 @@ bot.on('text', async (ctx) => {
       '',
       'Neeche OTP bot chuno aur batch start karo:',
     ].join('\n')), kb([
-      [{ text: '🐘 Hathi OTP Bot (@Hathi_otp_bot)', callback_data: 'ap_start_go_zepto_hathi', style: 'success' }],
+      [{ text: '⚡ I TRY I GET (@its_otp_bot)', callback_data: 'ap_start_go_zepto_itryiget', style: 'success' }],
+      [{ text: '🐘 Hathi OTP Bot (@Hathi_otp_bot)', callback_data: 'ap_start_go_zepto_hathi', style: 'primary' }],
       [{ text: '📨 Hermeshu OTP Bot (@HermeshuOTPROBOT)', callback_data: 'ap_start_go_zepto_hermes', style: 'primary' }],
       [{ text: '↩️ Zepto Pro', callback_data: 'ap_start_zepto_pro', style: 'primary' }],
     ])).catch(() => {});
@@ -5308,7 +5314,8 @@ bot.on('text', async (ctx) => {
       '',
       'Neeche OTP bot chuno aur batch start karo:',
     ].join('\n')), kb([
-      [{ text: '🐘 Hathi OTP Bot (@Hathi_otp_bot)', callback_data: 'ap_start_go_blinkit_hathi', style: 'success' }],
+      [{ text: '⚡ I TRY I GET (@its_otp_bot)', callback_data: 'ap_start_go_blinkit_itryiget', style: 'success' }],
+      [{ text: '🐘 Hathi OTP Bot (@Hathi_otp_bot)', callback_data: 'ap_start_go_blinkit_hathi', style: 'primary' }],
       [{ text: '📨 Hermeshu OTP Bot (@HermeshuOTPROBOT)', callback_data: 'ap_start_go_blinkit_hermes', style: 'primary' }],
       [{ text: '↩️ Blinkit Pro', callback_data: 'ap_start_blinkit_pro', style: 'primary' }],
     ])).catch(() => {});

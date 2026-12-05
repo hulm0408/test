@@ -23,7 +23,7 @@ import { OTP_BOT_PROFILE_IDS } from './otp-bot-profiles.js';
 // Pickers par ye buttons dikhte hain (order yahi rehta hai).
 export const START_SOURCE_PRESET_IDS = ['swiggy_pro', 'zepto_pro', 'blinkit_pro', 'toing_pro', 'otp_chromium', 'otp_world', 'hathi', 'world'];
 // Purane id bhi valid rehte hain (chat me pada purana button dab jaye to).
-export const LEGACY_START_SOURCE_PRESET_IDS = ['hermes_world', 'toing_hermes', 'toing_hathi', 'zepto_hermes', 'zepto_hathi', 'swiggy_hermes', 'swiggy_hathi', 'blinkit_hermes', 'blinkit_hathi'];
+export const LEGACY_START_SOURCE_PRESET_IDS = ['hermes_world', 'toing_itryiget', 'toing_hermes', 'toing_hathi', 'zepto_itryiget', 'zepto_hermes', 'zepto_hathi', 'swiggy_itryiget', 'swiggy_hermes', 'swiggy_hathi', 'blinkit_itryiget', 'blinkit_hermes', 'blinkit_hathi'];
 
 export const START_SOURCE_PRESETS = {
   // 0) 🍔 SWIGGY PRO SIGNUP — storelex.store/swiggy_web API flow
@@ -41,6 +41,19 @@ export const START_SOURCE_PRESETS = {
       '⏭ Already registered number: <b>fauran SKIP</b>',
       '📨 Number + OTP: <b>Hathi 🐘 ya Hermes 📨 bot</b>',
       '⚡ OTP verify & session export (.json) automatic',
+    ],
+  },
+  swiggy_itryiget: {
+    id: 'swiggy_itryiget',
+    label: '🍔 SWIGGY PRO + I TRY I GET',
+    shortLabel: 'Swiggy + @its_otp_bot',
+    sourceMode: 'telegram',
+    otpBotProfile: 'itryiget',
+    telegramOtpMode: true,
+    accountEngine: 'swiggy_pro',
+    lines: [
+      '🍔 Flow: <b>Swiggy Pro</b> (storelex.store/swiggy_web API)',
+      '⏭ Already registered = fauran skip · ⚡ <b>@its_otp_bot</b>',
     ],
   },
   swiggy_hermes: {
@@ -82,6 +95,19 @@ export const START_SOURCE_PRESETS = {
       '🛒 Flow: <b>Zepto Pro</b> (storelex.store/zzbot API)',
       '📨 Number + OTP: <b>Hathi 🐘 ya Hermes 📨 bot</b>',
       '⚡ OTP verify & session export (.json) automatic',
+    ],
+  },
+  zepto_itryiget: {
+    id: 'zepto_itryiget',
+    label: '🛒 ZEPTO PRO + I TRY I GET',
+    shortLabel: 'Zepto + @its_otp_bot',
+    sourceMode: 'telegram',
+    otpBotProfile: 'itryiget',
+    telegramOtpMode: true,
+    accountEngine: 'zepto_pro',
+    lines: [
+      '🛒 Flow: <b>Zepto Pro</b> (storelex.store/zzbot API)',
+      '⚡ Number + OTP: <b>@its_otp_bot</b>',
     ],
   },
   zepto_hermes: {
@@ -126,6 +152,19 @@ export const START_SOURCE_PRESETS = {
       '⚡ OTP verify & session export (.json) automatic',
     ],
   },
+  blinkit_itryiget: {
+    id: 'blinkit_itryiget',
+    label: '⚡ BLINKIT PRO + I TRY I GET',
+    shortLabel: 'Blinkit + @its_otp_bot',
+    sourceMode: 'telegram',
+    otpBotProfile: 'itryiget',
+    telegramOtpMode: true,
+    accountEngine: 'blinkit_pro',
+    lines: [
+      '⚡ Flow: <b>Blinkit Pro</b> (storelex.store/webapp API)',
+      '⚡ Number + OTP: <b>@its_otp_bot</b>',
+    ],
+  },
   blinkit_hermes: {
     id: 'blinkit_hermes',
     label: '⚡ BLINKIT PRO + HERMES',
@@ -165,6 +204,19 @@ export const START_SOURCE_PRESETS = {
       '🌐 Flow: <b>Toing Pro Web</b> (storelex.store API)',
       '📨 Number + OTP: <b>Hathi 🐘 ya Hermes 📨 bot</b>',
       '⚡ Auto new / old detection, OTP verify & session export',
+    ],
+  },
+  toing_itryiget: {
+    id: 'toing_itryiget',
+    label: '🌐 TOING PRO + I TRY I GET',
+    shortLabel: 'Toing + @its_otp_bot',
+    sourceMode: 'telegram',
+    otpBotProfile: 'itryiget',
+    telegramOtpMode: true,
+    accountEngine: 'toing_pro',
+    lines: [
+      '🌐 Flow: <b>Toing Pro Web</b> (storelex.store API)',
+      '⚡ Number + OTP: <b>@its_otp_bot</b>',
     ],
   },
   toing_hermes: {
