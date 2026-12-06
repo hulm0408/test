@@ -842,9 +842,13 @@ export class ToingDb {
     if (!phone) return { ok: false, reason: 'invalid_phone' };
     // service explicit na ho to source se infer (e.g. 'engine' -> active provider)
     const svc = normalizeService(service || source);
-    const effectiveCooldownMs = cooldownMs > 0
+    const maxSwiggyMs = 3 * 24 * 60 * 60 * 1000;
+    let effectiveCooldownMs = cooldownMs > 0
       ? Number(cooldownMs)
       : Math.max(1, Number(cooldownDays) || 30) * 24 * 60 * 60 * 1000;
+    if (svc === 'swiggy') {
+      effectiveCooldownMs = Math.min(effectiveCooldownMs, maxSwiggyMs);
+    }
     const cooldownUntil = now + effectiveCooldownMs;
 
     this.withTransaction(() => {
@@ -997,7 +1001,8 @@ export class ToingDb {
 
     const rawJson = JSON.stringify(fileJson, null, 2);
     const safeFileName = String(fileName || '').trim() || `toing-${cleanPhone}.json`;
-    const cooldownDaysSafe = Math.max(0.01, Number(cooldownDays) || 30);
+    const requestedDays = Math.max(0.01, Number(cooldownDays) || 30);
+    const cooldownDaysSafe = provider === 'swiggy' ? Math.min(3, requestedDays) : requestedDays;
     const cooldownUntil = now + Math.round(cooldownDaysSafe * 24 * 60 * 60 * 1000);
     const accountKey = `${provider}_${cleanPhone}`;
 
@@ -1160,6 +1165,60 @@ export class ToingDb {
       DELETE FROM number_events
       WHERE id NOT IN (SELECT id FROM number_events ORDER BY id DESC LIMIT 5000)
     `).run();
+  }
+
+  // ── Swiggy 3-Day Auto-Purge: cooling period 3 days, uske baad saara Swiggy data delete ──
+  purgeExpiredSwiggyData({ maxAgeDays = 3, now = Date.now() } = {}) {
+    const cutoffMs = now - Math.max(0.01, Number(maxAgeDays) || 3) * 24 * 60 * 60 * 1000;
+    const expiredFiles = [];
+
+    const counts = this.withTransaction(() => {
+      const usedRes = this.db.prepare(
+        "DELETE FROM used_numbers WHERE service = 'swiggy' AND (cooldown_until <= ? OR extracted_at < ?)"
+      ).run(now, cutoffMs);
+
+      const oldSessions = this.db.prepare(
+        "SELECT id, file_name FROM toing_sessions WHERE file_name LIKE 'swiggy-%' AND created_at < ?"
+      ).all(cutoffMs);
+      for (const row of oldSessions) {
+        if (row?.file_name) expiredFiles.push(String(row.file_name));
+      }
+
+      const dqBySession = this.db.prepare(
+        "DELETE FROM delivery_queue WHERE session_id IN (SELECT id FROM toing_sessions WHERE file_name LIKE 'swiggy-%' AND created_at < ?)"
+      ).run(cutoffMs);
+      const dqByFile = this.db.prepare(
+        "DELETE FROM delivery_queue WHERE file_name LIKE 'swiggy-%' AND created_at < ?"
+      ).run(cutoffMs);
+      const sessRes = this.db.prepare(
+        "DELETE FROM toing_sessions WHERE file_name LIKE 'swiggy-%' AND created_at < ?"
+      ).run(cutoffMs);
+      const evtRes = this.db.prepare(
+        "DELETE FROM number_events WHERE created_at < ? AND (otp_bot LIKE '%swiggy%' OR detail LIKE '%Swiggy%' OR detail LIKE '%swiggy%')"
+      ).run(cutoffMs);
+
+      return {
+        usedNumbers: Number(usedRes.changes || 0),
+        sessions: Number(sessRes.changes || 0),
+        deliveryQueue: Number(dqBySession.changes || 0) + Number(dqByFile.changes || 0),
+        numberEvents: Number(evtRes.changes || 0),
+      };
+    });
+
+    let filesDeleted = 0;
+    if (this.sessionsDir && expiredFiles.length > 0) {
+      for (const fname of expiredFiles) {
+        try {
+          const fp = path.join(this.sessionsDir, path.basename(fname));
+          if (fs.existsSync(fp)) {
+            fs.unlinkSync(fp);
+            filesDeleted += 1;
+          }
+        } catch {}
+      }
+    }
+
+    return { ...counts, filesDeleted };
   }
 
   // ── Delivery Queue ─────────────────────────────────────────────────────────

@@ -519,6 +519,12 @@ export class OtpEngine {
 
         // 6b. 🍔 SWIGGY: already-registered login ke baad delete OTP -> delete -> same number fresh login
         if (this._providerTag() === 'swiggy' && !activeIsNew) {
+          await new Promise((r) => setTimeout(r, 1_000));
+          if (!this._running()) {
+            this.db.releaseClaim(phone, laneId);
+            this._drop(phone);
+            continue;
+          }
           const delWait = this.hub.waitForOtp(phone, {
             deviceIds: [item.deviceId].filter(Boolean),
             timeoutMs: otpTimeoutMs,
@@ -531,11 +537,13 @@ export class OtpEngine {
           }).catch((e) => ({ ok: false, reason: String(e?.message || e) }));
           if (!delStart?.ok) {
             delWait.cancel?.();
+            await this.toingClient.removeAccount?.(phone, { preferredKey: activeOtpState.key || '' }).catch(() => {});
             this._fail(phone, laneId, String(delStart?.reason || 'delete start fail').slice(0, 40));
             continue;
           }
           const delOtp = await delWait;
           if (!delOtp?.ok) {
+            await this.toingClient.removeAccount?.(phone, { preferredKey: activeOtpState.key || '' }).catch(() => {});
             this._fail(phone, laneId, 'delete OTP timeout');
             continue;
           }
@@ -544,7 +552,15 @@ export class OtpEngine {
             shouldAbort: () => !this._running(),
           }).catch((e) => ({ ok: false, reason: String(e?.message || e) }));
           if (!delConf?.ok) {
+            await this.toingClient.removeAccount?.(phone, { preferredKey: activeOtpState.key || '' }).catch(() => {});
             this._fail(phone, laneId, String(delConf?.reason || 'delete confirm fail').slice(0, 40));
+            continue;
+          }
+
+          await new Promise((r) => setTimeout(r, 1_500));
+          if (!this._running()) {
+            this.db.releaseClaim(phone, laneId);
+            this._drop(phone);
             continue;
           }
 
@@ -560,11 +576,13 @@ export class OtpEngine {
           }).catch((e) => ({ ok: false, reason: String(e?.message || e) }));
           if (!reSend?.ok) {
             reWait.cancel?.();
+            await this.toingClient.removeAccount?.(phone, { preferredKey: activeOtpState.key || '' }).catch(() => {});
             this._fail(phone, laneId, String(reSend?.reason || 'relogin send fail').slice(0, 40));
             continue;
           }
           const reOtp = await reWait;
           if (!reOtp?.ok) {
+            await this.toingClient.removeAccount?.(phone, { preferredKey: reSend.key || activeOtpState.key || '' }).catch(() => {});
             this._fail(phone, laneId, 'relogin OTP timeout');
             continue;
           }
@@ -580,6 +598,7 @@ export class OtpEngine {
             shouldAbort: () => !this._running(),
           }).catch((e) => ({ ok: false, reason: String(e?.message || e) }));
           if (!reVer?.ok) {
+            await this.toingClient.removeAccount?.(phone, { preferredKey: reSend.key || activeOtpState.key || '' }).catch(() => {});
             this._fail(phone, laneId, String(reVer?.reason || 'relogin verify fail').slice(0, 40));
             continue;
           }
@@ -637,6 +656,7 @@ export class OtpEngine {
           // File ka naam provider se — Blinkit se bana JSON blinkit-*.json
           fileName: `${this._providerTag()}-${phone}.json`,
           deliveryChatId: cfg2.deliveryChatId || cfg2.primaryOwnerId || '',
+          cooldownDays: this._providerTag() === 'blinkit_plus' ? (1 / 24) : (this._providerTag() === 'swiggy' ? 3 : (cfg2.usedCooldownDays || 30)),
         });
 
         this.stats.exported += 1;

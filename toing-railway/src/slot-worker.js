@@ -619,7 +619,7 @@ export class SlotWorker {
           this.db.markNumberUsed(skippedPhone, {
             status: 'already_registered',
             slotId: this.account.id,
-            cooldownDays: this._providerTag() === 'blinkit_plus' ? (1 / 24) : cfg.usedCooldownDays,
+            cooldownDays: this._providerTag() === 'blinkit_plus' ? (1 / 24) : (this._providerTag() === 'swiggy' ? 3 : cfg.usedCooldownDays),
             source: 'toing_check',
             service: this._providerTag(),
           });
@@ -691,7 +691,7 @@ export class SlotWorker {
           this.db.markNumberUsed(skippedPhone, {
             status: 'already_registered',
             slotId: this.account.id,
-            cooldownDays: this._providerTag() === 'blinkit_plus' ? (1 / 24) : cfg.usedCooldownDays,
+            cooldownDays: this._providerTag() === 'blinkit_plus' ? (1 / 24) : (this._providerTag() === 'swiggy' ? 3 : cfg.usedCooldownDays),
             source: 'provider_skip',
             service: this._providerTag(),
           });
@@ -715,7 +715,7 @@ export class SlotWorker {
           this.db.markNumberUsed(skippedPhone, {
             status: 'already_registered',
             slotId: this.account.id,
-            cooldownDays: this._providerTag() === 'blinkit_plus' ? (1 / 24) : cfg.usedCooldownDays,
+            cooldownDays: this._providerTag() === 'blinkit_plus' ? (1 / 24) : (this._providerTag() === 'swiggy' ? 3 : cfg.usedCooldownDays),
             source: 'toing_send_otp',
             service: this._providerTag(),
           });
@@ -733,10 +733,10 @@ export class SlotWorker {
           return;
         }
 
-        // Persist permanently suspended Swiggy/Toing accounts for 30 days so NO other slot retries them!
+        // Persist permanently suspended Swiggy/Toing accounts (3d for Swiggy, else 30d) so NO other slot retries them!
         if (sendRes.suspended) {
           const suspendedPhone = lockedPhone;
-          const coolDays = Math.max(1, Number(cfg.cooldownDays || 30));
+          const coolDays = this._providerTag() === 'swiggy' ? 3 : Math.max(1, Number(cfg.cooldownDays || 30));
           this.consecutivePoolSkips += 1;
           this.db.markNumberUsed(suspendedPhone, {
             status: 'suspended',
@@ -811,14 +811,15 @@ export class SlotWorker {
       // while >= 5s remain in the OTP budget, reject that code and keep waiting for the real Swiggy OTP!
       const rawOtpBudgetMs = Math.max(4_000, Number(cfg.otpTimeoutMs) || 30_000);
       // In serialized Zepto mode (1 key), cap dead-SIM wait at 13s so 10-12s SMS aren't dropped
-      // while dead SIMs still release quickly. In Blinkit Plus (20/min target), use 13s so 10-12.5s SMS aren't dropped.
+      // while dead SIMs still release quickly. In Blinkit Plus (20/min target), use 13s; in Swiggy (100-acct burst), 16s.
       const isBlinkitPlus = this._providerTag() === 'blinkit_plus';
+      const isSwiggy = this._providerTag() === 'swiggy';
       const otpBudgetMs = otpSessionRelease
         ? Math.min(rawOtpBudgetMs, 13_000)
-        : (isBlinkitPlus ? Math.min(rawOtpBudgetMs, 13_000) : rawOtpBudgetMs);
+        : (isBlinkitPlus ? Math.min(rawOtpBudgetMs, 13_000) : (isSwiggy ? Math.min(rawOtpBudgetMs, 16_000) : rawOtpBudgetMs));
       const effectiveRefreshMs = otpSessionRelease
         ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 900)
-        : (isBlinkitPlus ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 950) : cfg.otpRefreshMs);
+        : ((isBlinkitPlus || isSwiggy) ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 950) : cfg.otpRefreshMs);
       const otpStartedAt = Date.now();
       const otpDeadline = otpStartedAt + otpBudgetMs;
       const rejectedCodes = new Set();
@@ -1030,10 +1031,13 @@ export class SlotWorker {
           return;
         }
 
-        const delOtp = await this.client.waitForOtp(lockedPhone, {
-          baseline: { ...delWm, rejectedCodes: new Set([String(otpRes.code)]) },
-          timeoutMs: cfg.otpTimeoutMs,
-          refreshMs: cfg.otpRefreshMs,
+        const swiggySubOtpTimeoutMs = Math.min(Number(cfg.otpTimeoutMs) || 30_000, 18_000);
+        const swiggySubRefreshMs = Math.min(Number(cfg.otpRefreshMs) || 2_200, 950);
+        const delRejected = new Set([String(otpRes.code)]);
+        let delOtp = await this.client.waitForOtp(lockedPhone, {
+          baseline: { ...delWm, rejectedCodes: delRejected },
+          timeoutMs: swiggySubOtpTimeoutMs,
+          refreshMs: swiggySubRefreshMs,
           shouldAbort: () => this._isAborted(),
           provider: this._providerTag(),
         });
@@ -1050,11 +1054,30 @@ export class SlotWorker {
           return;
         }
 
-        const delConf = await this.toingClient.deleteConfirm(lockedPhone, delOtp.code, {
+        let delConf = await this.toingClient.deleteConfirm(lockedPhone, delOtp.code, {
           preferredKey: activeSendRes.key || '',
           shouldAbort: () => this._isAborted(),
         });
         if (delConf?.aborted || this._isAborted()) return;
+        if (!delConf?.ok && delConf?.otpRejected) {
+          delRejected.add(String(delOtp.code));
+          const retryDelOtp = await this.client.waitForOtp(lockedPhone, {
+            baseline: { ...delWm, rejectedCodes: delRejected },
+            timeoutMs: 8_000,
+            refreshMs: swiggySubRefreshMs,
+            shouldAbort: () => this._isAborted(),
+            provider: this._providerTag(),
+          });
+          if (retryDelOtp?.aborted || this._isAborted()) return;
+          if (retryDelOtp?.ok) {
+            delOtp = retryDelOtp;
+            delConf = await this.toingClient.deleteConfirm(lockedPhone, delOtp.code, {
+              preferredKey: activeSendRes.key || '',
+              shouldAbort: () => this._isAborted(),
+            });
+            if (delConf?.aborted || this._isAborted()) return;
+          }
+        }
         if (!delConf?.ok) {
           await this.toingClient.removeAccount?.(lockedPhone, { preferredKey: activeSendRes.key || '' }).catch(() => {});
           this._logNumberEvent({
@@ -1083,6 +1106,7 @@ export class SlotWorker {
         });
         if (reSend?.aborted || this._isAborted()) return;
         if (!reSend?.ok) {
+          await this.toingClient.removeAccount?.(lockedPhone, { preferredKey: activeSendRes.key || '' }).catch(() => {});
           this._logNumberEvent({
             phone: lockedPhone,
             outcome: 'drop',
@@ -1093,15 +1117,17 @@ export class SlotWorker {
           return;
         }
 
-        const reOtp = await this.client.waitForOtp(lockedPhone, {
-          baseline: { ...reWm, rejectedCodes: new Set([String(otpRes.code), String(delOtp.code)]) },
-          timeoutMs: cfg.otpTimeoutMs,
-          refreshMs: cfg.otpRefreshMs,
+        const reRejected = new Set([String(otpRes.code), String(delOtp.code)]);
+        let reOtp = await this.client.waitForOtp(lockedPhone, {
+          baseline: { ...reWm, rejectedCodes: reRejected },
+          timeoutMs: swiggySubOtpTimeoutMs,
+          refreshMs: swiggySubRefreshMs,
           shouldAbort: () => this._isAborted(),
           provider: this._providerTag(),
         });
         if (reOtp?.aborted || this._isAborted()) return;
         if (!reOtp?.ok) {
+          await this.toingClient.removeAccount?.(lockedPhone, { preferredKey: reSend.key || activeSendRes.key || '' }).catch(() => {});
           this._logNumberEvent({
             phone: lockedPhone,
             outcome: 'drop',
@@ -1112,7 +1138,7 @@ export class SlotWorker {
           return;
         }
 
-        const reVerify = await this.toingClient.verifyOtp({
+        let reVerify = await this.toingClient.verifyOtp({
           mobile: lockedPhone,
           otp: reOtp.code,
           sid: reSend.sid,
@@ -1124,7 +1150,34 @@ export class SlotWorker {
           shouldAbort: () => this._isAborted(),
         });
         if (reVerify?.aborted || this._isAborted()) return;
+        if (!reVerify?.ok && reVerify?.otpRejected) {
+          reRejected.add(String(reOtp.code));
+          const retryReOtp = await this.client.waitForOtp(lockedPhone, {
+            baseline: { ...reWm, rejectedCodes: reRejected },
+            timeoutMs: 8_000,
+            refreshMs: swiggySubRefreshMs,
+            shouldAbort: () => this._isAborted(),
+            provider: this._providerTag(),
+          });
+          if (retryReOtp?.aborted || this._isAborted()) return;
+          if (retryReOtp?.ok) {
+            reOtp = retryReOtp;
+            reVerify = await this.toingClient.verifyOtp({
+              mobile: lockedPhone,
+              otp: reOtp.code,
+              sid: reSend.sid,
+              tid: reSend.tid,
+              deviceId: reSend.deviceId,
+              isNew: true,
+            }, {
+              preferredKey: reSend.key || activeSendRes.key || '',
+              shouldAbort: () => this._isAborted(),
+            });
+            if (reVerify?.aborted || this._isAborted()) return;
+          }
+        }
         if (!reVerify?.ok) {
+          await this.toingClient.removeAccount?.(lockedPhone, { preferredKey: reSend.key || activeSendRes.key || '' }).catch(() => {});
           this._logNumberEvent({
             phone: lockedPhone,
             outcome: 'drop',
@@ -1188,7 +1241,7 @@ export class SlotWorker {
         // Filename provider se — Blinkit bana to blinkit-*.json
         fileName: `${this._providerTag()}-${lockedPhone}.json`,
         deliveryChatId: cfg.deliveryChatId || cfg.primaryOwnerId,
-        cooldownDays: this._providerTag() === 'blinkit_plus' ? (1 / 24) : cfg.usedCooldownDays,
+        cooldownDays: this._providerTag() === 'blinkit_plus' ? (1 / 24) : (this._providerTag() === 'swiggy' ? 3 : cfg.usedCooldownDays),
         durationMs,
       });
 

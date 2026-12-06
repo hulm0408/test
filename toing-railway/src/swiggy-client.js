@@ -37,7 +37,7 @@ export class SwiggyClient {
   constructor({
     getBaseUrl = () => 'https://storelex.store/swiggy_web',
     getAccessKey = () => 'SWG-WZEY-9089-69ZS',
-    concurrency = 15,
+    concurrency = 25,
     logger = console,
     fetchImpl = fetch,
   } = {}) {
@@ -45,7 +45,7 @@ export class SwiggyClient {
     this.getAccessKey = typeof getAccessKey === 'function' ? getAccessKey : () => String(getAccessKey || '');
     this.logger = logger;
     this.fetchImpl = fetchImpl;
-    this.semaphore = new AsyncSemaphore(Math.max(1, Number(concurrency) || 15));
+    this.semaphore = new AsyncSemaphore(Math.max(1, Number(concurrency) || 25));
     this.metrics = {
       checkMobile: 0,
       sendOtp: 0,
@@ -74,7 +74,7 @@ export class SwiggyClient {
     return String(preferredKey || this.getAccessKey?.() || '').trim();
   }
 
-  async _post(path, body, { preferredKey = '', timeoutMs = 25_000, retries = 1 } = {}) {
+  async _post(path, body, { preferredKey = '', timeoutMs = 25_000, retries = 2 } = {}) {
     const key = this._key(preferredKey);
     if (!key) {
       return { ok: false, status: 401, data: { detail: 'Swiggy access key set nahi hai' } };
@@ -98,10 +98,19 @@ export class SwiggyClient {
         let data = null;
         try { data = JSON.parse(text); } catch { data = { raw: text }; }
         if (res.status === 429) this.metrics.rateLimited429 += 1;
+        if ((res.status === 429 || res.status >= 500) && attempt < retries) {
+          const backoffMs = 250 * (attempt + 1) + Math.floor(Math.random() * 150);
+          await new Promise((r) => setTimeout(r, backoffMs));
+          continue;
+        }
         return { ok: res.ok, status: res.status, data, key };
       } catch (err) {
         lastErr = err;
-        if (attempt < retries) continue;
+        if (attempt < retries) {
+          const backoffMs = 250 * (attempt + 1) + Math.floor(Math.random() * 150);
+          await new Promise((r) => setTimeout(r, backoffMs));
+          continue;
+        }
       } finally {
         clearTimeout(timer);
       }
@@ -159,14 +168,17 @@ export class SwiggyClient {
     if (!phone) return { ok: false, reason: 'invalid mobile' };
 
     this.metrics.sendOtp += 1;
-    const res = await this.semaphore.run(() => this._post('/api/auth/send_otp', { mobile: phone }, { preferredKey, timeoutMs: 25_000 }));
+    const res = await this.semaphore.run(() => this._post('/api/auth/send_otp', { mobile: phone }, { preferredKey, timeoutMs: 25_000, retries: 2 }));
     if (!res.ok || res.data?.success === false) {
+      const reason = failReason(res.data, res.status);
+      const suspended = /(suspend|deactivat|permanently\s*block|account\s*locked)/i.test(reason);
       return {
         ok: false,
         status: res.status,
         keyInvalid: res.status === 401 || res.status === 403,
+        suspended,
         retryCooldownMs: res.status === 429 ? 5_000 : 0,
-        reason: failReason(res.data, res.status),
+        reason,
       };
     }
 
@@ -248,13 +260,21 @@ export class SwiggyClient {
   async removeAccount(mobile, { preferredKey = '' } = {}) {
     const phone = normPhone(mobile);
     if (!phone) return { ok: false };
-    const key = preferredKey || this._getKey();
+    const key = this._key(preferredKey);
+    if (!key) return { ok: false };
     try {
-      const res = await this.fetchImpl(`${this._baseUrl()}/api/accounts/${encodeURIComponent(phone)}`, {
-        method: 'DELETE',
-        headers: { 'x-user-key': key },
-      });
-      return { ok: res.ok, status: res.status };
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 12_000);
+      try {
+        const res = await this.fetchImpl(`${this._baseUrl()}/api/accounts/${encodeURIComponent(phone)}`, {
+          method: 'DELETE',
+          headers: { 'x-user-key': key },
+          signal: ctrl.signal,
+        });
+        return { ok: res.ok, status: res.status };
+      } finally {
+        clearTimeout(timer);
+      }
     } catch {
       return { ok: false };
     }

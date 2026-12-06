@@ -146,6 +146,9 @@ async function main() {
   const swiggyClient = new SwiggyClient({
     getBaseUrl: () => getRuntimeConfig().swiggyBaseUrl,
     getAccessKey: () => getRuntimeConfig().swiggyAccessKey,
+    concurrency: 25,
+    logger: console,
+    fetchImpl,
   });
 
   // 2e. 🛒 Zepto Pro client — Toing/Blinkit ke bilkul same interface par.
@@ -308,8 +311,25 @@ async function main() {
   });
   console.log(`[Health] Listening on http://0.0.0.0:${baseConfig.port}/health`);
 
-  // 7. Start delivery queue worker
+  // 7. Start delivery queue worker & Swiggy 3-day auto-purge
   deliveryWorker.start();
+  try {
+    const purged = db.purgeExpiredSwiggyData({ maxAgeDays: 3 });
+    if (purged.usedNumbers || purged.sessions || purged.numberEvents || purged.filesDeleted) {
+      console.log(`[Boot] Swiggy 3d purge: used=${purged.usedNumbers}, sessions=${purged.sessions}, events=${purged.numberEvents}, files=${purged.filesDeleted}`);
+    }
+  } catch (err) {
+    console.warn('[Boot] Swiggy 3d purge error:', err?.message || err);
+  }
+  const swiggyPurgeTimer = setInterval(() => {
+    try {
+      const purged = db.purgeExpiredSwiggyData({ maxAgeDays: 3 });
+      if (purged.usedNumbers || purged.sessions || purged.numberEvents || purged.filesDeleted) {
+        console.log(`[SwiggyPurge] 3d cleanup: used=${purged.usedNumbers}, sessions=${purged.sessions}, events=${purged.numberEvents}, files=${purged.filesDeleted}`);
+      }
+    } catch {}
+  }, 60 * 60_000);
+  swiggyPurgeTimer.unref?.();
 
   // 8. Launch Telegraf long-polling
   bot.launch({ dropPendingUpdates: true })
@@ -349,6 +369,7 @@ async function main() {
   const shutdown = async (signal) => {
     if (shuttingDown) return;
     shuttingDown = true;
+    clearInterval(swiggyPurgeTimer);
     console.log(`[Shutdown] Received ${signal} — draining active verify/exports & deliveries...`);
     try {
       await Promise.allSettled([
