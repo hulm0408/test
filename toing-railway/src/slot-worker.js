@@ -810,11 +810,11 @@ export class SlotWorker {
       // If a stray/wrong 6-digit SMS code (e.g. from another app on a shared SIM) gets rejected
       // while >= 5s remain in the OTP budget, reject that code and keep waiting for the real Swiggy OTP!
       const rawOtpBudgetMs = Math.max(4_000, Number(cfg.otpTimeoutMs) || 30_000);
-      // In serialized Zepto mode (1 key), cap dead-SIM wait at 6.5s so one dead SIM
-      // never stalls all 15 slots. In Blinkit Plus (20/min target), cap dead-SIM wait at 18s.
+      // In serialized Zepto mode (1 key), cap dead-SIM wait at 13s so 10-12s SMS aren't dropped
+      // while dead SIMs still release quickly. In Blinkit Plus (20/min target), cap dead-SIM wait at 22s.
       const isBlinkitPlus = this._providerTag() === 'blinkit_plus';
       const otpBudgetMs = otpSessionRelease
-        ? Math.min(rawOtpBudgetMs, 9_000)
+        ? Math.min(rawOtpBudgetMs, 13_000)
         : (isBlinkitPlus ? Math.min(rawOtpBudgetMs, 22_000) : rawOtpBudgetMs);
       const effectiveRefreshMs = otpSessionRelease
         ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 900)
