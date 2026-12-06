@@ -816,10 +816,10 @@ export class SlotWorker {
       const isSwiggy = this._providerTag() === 'swiggy';
       const otpBudgetMs = otpSessionRelease
         ? Math.min(rawOtpBudgetMs, 13_000)
-        : (isBlinkitPlus ? Math.min(rawOtpBudgetMs, 13_000) : (isSwiggy ? Math.min(rawOtpBudgetMs, 16_000) : rawOtpBudgetMs));
+        : (isBlinkitPlus ? Math.min(rawOtpBudgetMs, 18_000) : (isSwiggy ? Math.min(rawOtpBudgetMs, 16_000) : rawOtpBudgetMs));
       const effectiveRefreshMs = otpSessionRelease
         ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 900)
-        : ((isBlinkitPlus || isSwiggy) ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 950) : cfg.otpRefreshMs);
+        : (isBlinkitPlus ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 850) : (isSwiggy ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 950) : cfg.otpRefreshMs));
       const otpStartedAt = Date.now();
       const otpDeadline = otpStartedAt + otpBudgetMs;
       const rejectedCodes = new Set();

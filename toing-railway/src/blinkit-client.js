@@ -117,7 +117,7 @@ export class BlinkitClient {
     this.accessKey = this._resolveKey();
     this.fetchImpl = fetchImpl || globalThis.fetch;
     this.logger = logger;
-    this.concurrency = Math.max(1, Math.min(15, Number(concurrency) || 12));
+    this.concurrency = Math.max(1, Math.min(30, Number(concurrency) || 16));
     this.timeouts = {
       validateMs: 15_000,
       checkMs: 20_000,
@@ -286,6 +286,7 @@ export class BlinkitClient {
       method: 'POST',
       body: reqBody,
       timeoutMs: this.timeouts.sendMs,
+      retries: 2,
     }));
 
     this.metrics.sendOtp += 1;

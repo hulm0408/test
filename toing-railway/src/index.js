@@ -132,6 +132,7 @@ async function main() {
     baseUrl: getRuntimeConfig().blinkitPlusBaseUrl,
     accessKey: getRuntimeConfig().blinkitPlusAccessKey,
     targetAccountsLimit: 200,
+    concurrency: 25,
     getBaseUrl: () => getRuntimeConfig().blinkitPlusBaseUrl,
     getAccessKey: () => getRuntimeConfig().blinkitPlusAccessKey,
   });
