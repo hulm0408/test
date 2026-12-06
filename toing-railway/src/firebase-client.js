@@ -370,6 +370,56 @@ export function _parseClientsPool(raw) {
   return out;
 }
 
+function _extractPhonesFromMessagesNode(msgs, maxPhones = 2) {
+  if (!msgs || typeof msgs !== 'object') return [];
+  const entries = Array.isArray(msgs) ? msgs : Object.values(msgs);
+  const out = [];
+  const seen = new Set();
+  for (let i = entries.length - 1; i >= 0 && entries.length - i <= 35; i -= 1) {
+    const mv = entries[i];
+    if (!mv || typeof mv !== 'object') continue;
+    for (const k of ['receiver', 'to', 'recipient', 'phone', 'phoneNumber', 'mobNo', 'mobile', 'number', 'simNumber', 'sim']) {
+      const p = normalizePoolPhone(mv[k]);
+      if (p && !seen.has(p)) {
+        seen.add(p);
+        out.push(p);
+        if (out.length >= maxPhones) return out;
+      }
+    }
+    const body = String(mv.body ?? mv.message ?? mv.text ?? mv.sms ?? mv.msg ?? mv.content ?? '');
+    if (body) {
+      const m = body.match(/(?:\+?91[\s-]*)?(?<![\d])([6-9]\d{4})[\s-]?(\d{5})(?![\d])/);
+      if (m) {
+        const p = m[1] + m[2];
+        if (!seen.has(p)) {
+          seen.add(p);
+          out.push(p);
+          if (out.length >= maxPhones) return out;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+async function _fetchDevicePhonesFromMessages(source, msgPath, cid, { timeoutMs = 2_500, fetchImpl = fetch } = {}) {
+  const nodePath = `${msgPath}/${cid}`;
+  try {
+    const data = await fbGet(source, nodePath, { orderBy: '"$key"', limitToLast: 30 }, { timeoutMs, fetchImpl });
+    return _extractPhonesFromMessagesNode(data);
+  } catch (e) {
+    if (/400|index/i.test(String(e?.message || ''))) {
+      try {
+        const plain = await fbGet(source, nodePath, {}, { timeoutMs, fetchImpl });
+        return _extractPhonesFromMessagesNode(plain);
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  }
+}
+
 export async function listPoolNumbers(source, { timeoutMs = 30_000, fetchImpl = fetch, fast = false } = {}) {
   const forcedLegacy = String(source?.numbersPath || '').trim();
 
@@ -395,11 +445,55 @@ export async function listPoolNumbers(source, { timeoutMs = 30_000, fetchImpl = 
         return [];
       }
       const pool = _parseClientsPool(raw);
-      if (!pool.length) return [];
       const msgShallow = msgRes.status === 'fulfilled' && msgRes.value && typeof msgRes.value === 'object' ? msgRes.value : null;
+      const seenPhones = new Set(pool.map((e) => e.phone));
+      const knownCids = new Set(pool.map((e) => e.childKey));
+
+      // Lookup phone numbers from messages/<cid> for online, SMS-proven devices that omit mobNo in clients/<cid>
+      if (msgShallow) {
+        const lookupCids = [];
+        for (const [cid, c] of Object.entries(raw)) {
+          if (lookupCids.length >= 16) break;
+          if (!c || typeof c !== 'object' || knownCids.has(cid)) continue;
+          if (/^-?DUMMY/i.test(String(cid))) continue;
+          if (_clientOnlineState(c) !== true) continue;
+          const devId = String(c.deviceId || cid);
+          if (!msgShallow[cid] && !msgShallow[devId]) continue;
+          lookupCids.push({ cid, c, devId });
+        }
+        if (lookupCids.length) {
+          const lookedUp = await Promise.allSettled(
+            lookupCids.map((x) => _fetchDevicePhonesFromMessages(source, msgPath, x.cid, { timeoutMs, fetchImpl })),
+          );
+          for (let i = 0; i < lookupCids.length; i += 1) {
+            const res = lookedUp[i];
+            if (res.status !== 'fulfilled' || !res.value?.length) continue;
+            const { cid, c, devId } = lookupCids[i];
+            for (const phone of res.value) {
+              if (seenPhones.has(phone)) continue;
+              seenPhones.add(phone);
+              pool.push({
+                phone,
+                deviceId: devId,
+                online: true,
+                smsProven: true,
+                label: String(c.modelName || c.service_provider || '').trim(),
+                joined: String(c.joined || '').trim(),
+                status: '',
+                childKey: cid,
+                noPatch: true,
+              });
+            }
+          }
+        }
+      }
+
+      if (!pool.length) return [];
       if (msgShallow) {
         for (const e of pool) {
-          e.smsProven = Boolean(msgShallow[e.childKey] || msgShallow[e.deviceId]);
+          if (e.smsProven === undefined) {
+            e.smsProven = Boolean(msgShallow[e.childKey] || msgShallow[e.deviceId]);
+          }
         }
         pool.sort((a, b) => (b.smsProven ? 1 : 0) - (a.smsProven ? 1 : 0));
       }
