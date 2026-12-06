@@ -150,12 +150,12 @@ export class OtpEngine {
     this.lastError = '';
 
     const cfg = this.getRuntimeConfig();
+    const isBlinkitPlus = this._providerTag() === 'blinkit_plus';
     this.hub.startPanels(sources);
-    this._log('info', `🏭 ENGINE start — ${sources.length} panels streaming, `
-      + `send:${clamp(cfg.engineSendWorkers ?? 8, 1, 60)} verify:${clamp(cfg.engineVerifyWorkers ?? 6, 1, 60)}`);
-
-    const sendN = clamp(cfg.engineSendWorkers ?? 8, 1, 60);
+    const sendN = clamp(cfg.engineSendWorkers ?? (isBlinkitPlus ? 45 : 8), 1, 60);
     const verifyN = clamp(cfg.engineVerifyWorkers ?? 6, 1, 60);
+    this._log('info', `🏭 ENGINE start — ${sources.length} panels streaming, `
+      + `send:${sendN} verify:${verifyN}`);
 
     this._loops = [
       this._stockLoop(),
@@ -250,7 +250,7 @@ export class OtpEngine {
     let emptyScans = 0;
     while (this._running()) {
       const cfg = this.getRuntimeConfig();
-      const target = clamp(cfg.engineStockTarget ?? 120, 5, 5_000);
+      const target = clamp(cfg.engineStockTarget ?? (this._providerTag() === 'blinkit_plus' ? 300 : 120), 5, 5_000);
       let added = 0;
       try {
         if (this.stock.length < target) added = await this._refill(target);
@@ -368,7 +368,8 @@ export class OtpEngine {
 
       try {
         const cfg = this.getRuntimeConfig();
-        const otpTimeoutMs = clamp(cfg.engineOtpWaitMs ?? 180_000, 10_000, 600_000);
+        const isBlinkitPlus = this._providerTag() === 'blinkit_plus';
+        const otpTimeoutMs = clamp(cfg.engineOtpWaitMs ?? (isBlinkitPlus ? 15_000 : 180_000), 10_000, 600_000);
 
         // 1. claim
         const claim = this.db.tryClaimPhone(phone, laneId, {
@@ -578,6 +579,33 @@ export class OtpEngine {
           }
           activeOtpState = reSend;
           activeIsNew = true;
+        }
+
+        // 6c. 🏷 BLINKIT PLUS: only keep accounts with ₹50 OFF @ ₹199 (offer50=true)
+        if (this._providerTag() === 'blinkit_plus' && typeof this.toingClient.checkFlat50Coupon === 'function') {
+          const couponRes = await this.toingClient.checkFlat50Coupon(phone, {
+            shouldAbort: () => !this._running(),
+          });
+          if (couponRes?.aborted || !this._running()) {
+            this.db.releaseClaim(phone, laneId);
+            this._drop(phone);
+            continue;
+          }
+          this._log('info', `🏷 COUPON_CHECK ${phone} | eligible=${couponRes?.eligible} | ${couponRes?.reason || ''}`);
+          if (couponRes?.ok && couponRes.eligible === false) {
+            const delRes = await this.toingClient.deleteAccount?.(phone);
+            this.db.markNumberUsed(phone, {
+              status: 'no_flat50_removed',
+              slotId: laneId,
+              cooldownDays: 1,
+              source: 'coupon_check',
+              service: this._providerTag(),
+            });
+            this.stats.skipped += 1;
+            this._log('info', `🗑 REMOVED ${phone} | No ₹50 off on ₹199 (${delRes?.ok ? 'deleted' : delRes?.reason || 'delete_err'})`);
+            this._drop(phone);
+            continue;
+          }
         }
 
         // 7. export

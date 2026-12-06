@@ -327,8 +327,9 @@ async function main() {
   // tha — engine start karte hi slots band ho jate the (aur ulta bhi).
   const engineWasRunning = db.getSetting('engineRunning', false);
   const slotsWereRunning = db.getSetting('running', false);
+  const autoStartBlinkitEngine = activeProviderName() === 'blinkit_plus' && (engineWasRunning || slotsWereRunning);
 
-  if (cfgNow.autoResume && engineWasRunning) {
+  if (cfgNow.autoResume && (engineWasRunning || autoStartBlinkitEngine)) {
     console.log('[Boot] Auto-resuming OTP engine (stream mode)...');
     otpEngine.start().catch((err) => console.warn('[Boot] Engine auto-resume error:', err?.message || err));
   }
