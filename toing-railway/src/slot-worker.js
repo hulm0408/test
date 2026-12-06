@@ -1140,7 +1140,7 @@ export class SlotWorker {
           shouldAbort: () => this._isAborted(),
         });
         if (couponRes?.aborted || this._isAborted()) return;
-        console.log(`[Slot #${this.slotNo}] 🏷 COUPON_CHECK ${lockedPhone} | eligible=${couponRes?.eligible} | ${couponRes?.reason || ''}`);
+        console.log(`[Slot #${this.account.slotNo}] 🏷 COUPON_CHECK ${lockedPhone} | eligible=${couponRes?.eligible} | ${couponRes?.reason || ''}`);
         if (couponRes?.ok && couponRes.eligible === false) {
           const delRes = await this.toingClient.deleteAccount?.(lockedPhone);
           const removedPhone = lockedPhone;
