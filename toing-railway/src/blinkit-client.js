@@ -375,8 +375,8 @@ export class BlinkitClient {
     this.refreshKey();
     const key = encodeURIComponent(this.accessKey);
 
-    // food.thehidden.shop/blinkit probes `offer50` (~2s after verify-otp) and exposes it on /api/login/accounts/{key}
-    for (let attempt = 0; attempt < 4; attempt += 1) {
+    // food.thehidden.shop/blinkit probes `offer50` (usually 2-11s after verify-otp) and exposes it on /api/login/accounts/{key}
+    for (let attempt = 0; attempt < 8; attempt += 1) {
       if (shouldAbort?.()) return { ok: false, aborted: true, eligible: null };
       if (attempt > 0) await sleep(1_500);
       const resAcc = await this._slot(() => this._request(
@@ -399,6 +399,29 @@ export class BlinkitClient {
     }
 
     return { ok: false, eligible: null, reason: 'offer50 probe pending' };
+  }
+
+  async pruneNonOffer50Accounts(accounts = []) {
+    if (this.mode !== 'plus' || this._pruningOffer50 || !Array.isArray(accounts)) return 0;
+    const bad = accounts
+      .filter((a) => a && a.offer50 === false)
+      .map((a) => normPhone(a.mobile || a.phone))
+      .filter(Boolean);
+    if (!bad.length) return 0;
+    this._pruningOffer50 = true;
+    let removed = 0;
+    try {
+      for (const phone of bad.slice(0, 15)) {
+        const res = await this.deleteAccount(phone);
+        if (res?.ok) removed += 1;
+      }
+      if (removed > 0) {
+        console.log(`[BLINKIT_PLUS] 🧹 Auto-pruned ${removed} non-offer50 account(s)`);
+      }
+    } finally {
+      this._pruningOffer50 = false;
+    }
+    return removed;
   }
 
   async deleteAccount(mobile, { shouldAbort = null } = {}) {
@@ -450,6 +473,7 @@ export class BlinkitClient {
       this._syncLiveMobiles(res.data.accounts);
       this.lastAccountCount = res.data.accounts.length;
       this._lastCountAt = Date.now();
+      this.pruneNonOffer50Accounts(res.data.accounts).catch(() => {});
     }
     return this.lastAccountCount;
   }
@@ -472,6 +496,7 @@ export class BlinkitClient {
         this._syncLiveMobiles(resAcc.data.accounts);
         this.lastAccountCount = resAcc.data.accounts.length;
         this._lastCountAt = Date.now();
+        this.pruneNonOffer50Accounts(resAcc.data.accounts).catch(() => {});
         const match = resAcc.data.accounts.find((a) => normPhone(a?.mobile || a?.phone) === phone);
         if (match && typeof match === 'object') {
           const sess = (match.session_data && typeof match.session_data === 'object') ? match.session_data : {};
