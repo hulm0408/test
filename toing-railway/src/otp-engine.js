@@ -153,15 +153,15 @@ export class OtpEngine {
     const cfg = this.getRuntimeConfig();
     const isBlinkitPlus = this._providerTag() === 'blinkit_plus';
     const isSwiggy = this._providerTag() === 'swiggy';
-    const streamSources = this._streamSources(sources);
-    this.hub.startPanels(streamSources);
+    // Do NOT open 180 blind SSE streams at startup (they dump 40k+ old messages and freeze the event loop).
+    // Instead, ensurePanelStream() opens SSE streams on-demand for the exact panels of numbers in flight!
     const sendN = isSwiggy
       ? clamp(Math.max(Number(cfg.engineSendWorkers || 0), 45), 1, 60)
       : (isBlinkitPlus ? clamp(Math.max(Number(cfg.engineSendWorkers || 0), 25), 1, 50) : clamp(cfg.engineSendWorkers ?? 8, 1, 50));
     const verifyN = isSwiggy
       ? clamp(Math.max(Number(cfg.engineVerifyWorkers || 0), 35), 1, 50)
       : clamp(cfg.engineVerifyWorkers ?? 6, 1, 40);
-    this._log('info', `🏭 ENGINE start — ${streamSources.length}/${sources.length} panels streaming, `
+    this._log('info', `🏭 ENGINE start — on-demand SSE across ${sources.length} panels, `
       + `send:${sendN} verify:${verifyN}`);
 
     this._loops = [
@@ -323,7 +323,7 @@ export class OtpEngine {
     if (!allSources.length) return 0;
 
     // Rotating window across ALL 7000+ Firebase panels so we never get stuck on the first 140.
-    const batchSize = Math.min(allSources.length, 500);
+    const batchSize = Math.min(allSources.length, 150);
     const startIdx = this._scanCursor % allSources.length;
     const sources = [];
     for (let i = 0; i < batchSize; i += 1) {
@@ -333,8 +333,8 @@ export class OtpEngine {
 
     const cfg = this.getRuntimeConfig();
     const isSwiggy = this._providerTag() === 'swiggy';
-    const parallel = isSwiggy ? 40 : clamp(cfg.engineScanParallel ?? 24, 1, 48);
-    const scanMs = isSwiggy ? 4_500 : clamp(cfg.engineScanMs ?? 8_000, 2_000, 40_000);
+    const parallel = isSwiggy ? 50 : clamp(cfg.engineScanParallel ?? 24, 1, 50);
+    const scanMs = isSwiggy ? 2_500 : clamp(cfg.engineScanMs ?? 8_000, 2_000, 40_000);
     const needed = want - this.stock.length;
     const now = Date.now();
     const maxPerPanel = 8;

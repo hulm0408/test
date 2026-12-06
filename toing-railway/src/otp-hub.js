@@ -364,8 +364,22 @@ export class OtpHub {
 
     // put/patch dono: { path, data }
     const eventPath = String(payload.path || '/');
-    const data = payload.data;
+    let data = payload.data;
     if (data === null || data === undefined) return;
+
+    // Initial SSE snapshot at '/' can contain 10,000+ historical SMS across hundreds of devices.
+    // Skip completely if nobody is waiting, or narrow to devices that actually have active waiters.
+    if (eventPath === '/' && typeof data === 'object' && !Array.isArray(data)) {
+      if (this.waiters.size === 0) return;
+      if (this.waitersByDevice.size > 0) {
+        const filtered = {};
+        for (const did of this.waitersByDevice.keys()) {
+          if (Object.prototype.hasOwnProperty.call(data, did)) filtered[did] = data[did];
+        }
+        if (!Object.keys(filtered).length) return;
+        data = filtered;
+      }
+    }
 
     const entries = flattenMessages(data, eventPath);
     for (const entry of entries) {
