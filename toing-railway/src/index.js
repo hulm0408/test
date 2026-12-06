@@ -321,6 +321,12 @@ async function main() {
   } catch (err) {
     console.warn('[Boot] Swiggy 3d purge error:', err?.message || err);
   }
+  try {
+    const clearedTimeoutCool = db.db.prepare("DELETE FROM used_numbers WHERE status = 'otp_timeout_cool'").run();
+    if (clearedTimeoutCool?.changes) {
+      console.log(`[Boot] Cleared ${clearedTimeoutCool.changes} old otp_timeout_cool entries (cooldown only on registration)`);
+    }
+  } catch {}
   const swiggyPurgeTimer = setInterval(() => {
     try {
       const purged = db.purgeExpiredSwiggyData({ maxAgeDays: 3 });

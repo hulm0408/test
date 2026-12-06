@@ -835,23 +835,14 @@ export class SlotWorker {
           this.db.recordMetric(this.account.id, 'otp_timeout', Date.now() - cycleStart);
           this.lastError = `OTP timeout on ${timedOutPhone}`;
           const elapsedSec = ((Date.now() - otpStartedAt) / 1000).toFixed(1);
-          const rawCoolMin = Number(cfg.otpTimeoutCooldownMin ?? 10);
-          const coolMin = this._providerTag() === 'blinkit_plus' ? Math.min(rawCoolMin, 10) : rawCoolMin;
-          if (coolMin > 0) {
-            this.db.markNumberUsed(timedOutPhone, {
-              status: 'otp_timeout_cool',
-              slotId: this.account.id,
-              cooldownMs: coolMin * 60_000,
-              source: 'otp_timeout',
-              service: this._providerTag(),
-            });
-            lockedPhone = '';
-          }
+          // Cooldown sirf registration/account banne par lagta hai — OTP timeout par NO cooldown.
+          try { this.db.releaseClaim(timedOutPhone, this.account.id); } catch { /* ignore */ }
+          lockedPhone = '';
           this._logNumberEvent({
             phone: timedOutPhone,
             outcome: 'drop',
             reason: 'otp_timeout',
-            detail: `${elapsedSec}s me koi valid OTP nahi aaya (${totalRefreshAttempts} refreshes, bot=${this.otpBotProfile}${coolMin > 0 ? `, ${coolMin}m cool` : ''})`,
+            detail: `${elapsedSec}s me koi valid OTP nahi aaya (${totalRefreshAttempts} refreshes, bot=${this.otpBotProfile}, no cooldown)`,
             durationMs: Date.now() - cycleStart,
           });
           return;
@@ -891,44 +882,14 @@ export class SlotWorker {
           this.db.recordMetric(this.account.id, 'otp_timeout', Date.now() - cycleStart);
           this.lastError = `OTP timeout on ${timedOutPhone}`;
           const elapsedSec = ((Date.now() - otpStartedAt) / 1000).toFixed(1);
-          const rawCoolMin = Number(cfg.otpTimeoutCooldownMin ?? 10);
-          const coolMin = this._providerTag() === 'blinkit_plus' ? Math.min(rawCoolMin, 10) : rawCoolMin;
-          const gotCode = Boolean(otpRes?.ok && otpRes?.code);
-          // Sirf refresh attempts asli signal hai — wall-clock nahi. Mock/slow
-          // CI me time kam ho sakta hai, par 0 refreshes ka matlab pakka hai ki
-          // humne bot se poochha hi nahi.
-          const numberAtFault = !gotCode && totalRefreshAttempts > 0;
-          if (gotCode) {
-            // (a) Hamari galti — OTP aa gaya par accept nahi hua. Log me dikhe.
-            console.warn(
-              `[Slot #${this.slotNo}] ⚠️ OTP mila par accept nahi hua: code=${JSON.stringify(String(otpRes.code || ''))} provider=${this._providerTag()} — number cooldown me NAHI daala`,
-            );
-          } else if (!numberAtFault) {
-            // (b) Wait hi nahi hua — number bilkul fresh hai, dobara try karega.
-            console.warn(
-              `[Slot #${this.slotNo}] ⚠️ OTP wait aborted in ${elapsedSec}s (${totalRefreshAttempts} refreshes) — number cooldown me NAHI daala (${timedOutPhone} fresh rahega)`,
-            );
-          }
-          if (coolMin > 0 && numberAtFault) {
-            this.db.markNumberUsed(timedOutPhone, {
-              status: 'otp_timeout_cool',
-              slotId: this.account.id,
-              cooldownMs: coolMin * 60_000,
-              source: 'otp_timeout',
-              service: this._providerTag(),
-            });
-            lockedPhone = '';
-          } else {
-            // Number swasth hai — claim chhod do taaki koi bhi slot ise turant
-            // le sake. Warna active_claims me atka reh jata (TTL 30s+).
-            try { this.db.releaseClaim(timedOutPhone, this.account.id); } catch { /* ignore */ }
-            lockedPhone = '';
-          }
+          // Cooldown sirf registration par lagta hai — OTP na milne par NO cooldown.
+          try { this.db.releaseClaim(timedOutPhone, this.account.id); } catch { /* ignore */ }
+          lockedPhone = '';
           this._logNumberEvent({
             phone: timedOutPhone,
             outcome: 'drop',
             reason: 'otp_timeout',
-            detail: `${elapsedSec}s me koi OTP nahi aaya (${totalRefreshAttempts} refreshes, bot=${this.otpBotProfile}${coolMin > 0 && numberAtFault ? `, ${coolMin}m cool` : ', number fresh — retry hoga'})`,
+            detail: `${elapsedSec}s me koi OTP nahi aaya (${totalRefreshAttempts} refreshes, bot=${this.otpBotProfile}, no cooldown)`,
             durationMs: Date.now() - cycleStart,
           });
           return;
