@@ -231,6 +231,7 @@ export function registerBotUi({
         `📤 <b>Delivery Queue:</b> <code>${d.pending}</code> pending · <code>${d.sent}</code> sent · <code>${d.failed}</code> failed`,
         `🔑 <b>${keyLabel()}:</b> <code>${keyCount(activeName(), snap, cfg)}</code> · <b>HTTP Gate:</b> <code>${snap.toing?.semaphore?.active ?? 0}/${snap.toing?.semaphore?.limit ?? 0}</code> (429: ${snap.toing?.rateLimited429 ?? 0})`,
         `🤖 <b>OTP Bot:</b> <code>${esc(cfg.defaultOtpBot)}</code> · <b>OTP Timeout:</b> <code>${Math.round(cfg.otpTimeoutMs / 1000)}s</code> · <b>Filter:</b> <code>${cfg.skipRegistered === true ? 'Fresh Only' : 'All Numbers ✅'}</code>`,
+        `📡 <b>OTP Source:</b> <code>${esc(otpSourceLabel())}</code>`,
         `🔥 <b>Firebase Fresh-Only Mode:</b> <code>OFF</code> (${fbSnap.health.total} saved databases)`,
         presenceLine,
       ].filter(Boolean);
@@ -253,6 +254,7 @@ export function registerBotUi({
         ),
         Markup.button.callback(`🔥 FB Panel (${fbSnap.health.total} DBs)`, 'act_fb_panel'),
         Markup.button.callback('🏭 OTP ENGINE', 'engine_panel'),
+        Markup.button.callback('📡 OTP Source', 'otp_source_panel'),
         Markup.button.callback(providerLabel(), 'provider_panel'),
       ],
       [
@@ -1535,6 +1537,105 @@ export function registerBotUi({
     await ctx.editMessageText(text, extra).catch(() => ctx.reply(text, extra));
   });
 
+  function currentOtpSource() {
+    const saved = String(db.getSetting('otpSource', '') || '').toLowerCase();
+    if (saved) return saved;
+    if (getRuntimeConfig().firebaseMode) return 'firebase';
+    return normalizeOtpBotProfileId(getRuntimeConfig().defaultOtpBot || 'itryiget');
+  }
+
+  function otpSourceLabel(src = currentOtpSource()) {
+    const s = String(src || '').toLowerCase();
+    if (s === 'fb_itryiget') return '🔥+⚡ Firebase + I Try I Get';
+    if (s === 'firebase') return '🔥 Firebase SSE Pool';
+    if (s === 'itryiget') return '⚡ I Try I Get (@its_otp_bot)';
+    if (s === 'hathi') return '🐘 Hathi OTP (@Hathi_otp_bot)';
+    if (s === 'hermes') return '📨 Hermeshu (@HermeshuOTPROBOT)';
+    if (s === 'chauhan') return '🔐 HardXotp (@HardXotp_Bot)';
+    return s || 'itryiget';
+  }
+
+  function buildOtpSourcePanel() {
+    const cur = currentOtpSource();
+    const lines = [
+      '📡 <b>CHOOSE OTP SOURCE</b>',
+      '',
+      `Active: <b>${esc(otpSourceLabel(cur))}</b>`,
+      '',
+      '• <b>OTP Bots</b>: Telegram slots chosen bot se numbers/OTP lete hain',
+      '• <b>Firebase SSE Pool</b>: Direct 7,019 Firebases se SSE OTP Engine chalta hai',
+      '• <b>Firebase + I Try I Get</b>: Dono saath chalte hain (max speed)',
+    ];
+    const options = [
+      ['itryiget', '⚡ I Try I Get (@its_otp_bot)'],
+      ['hathi', '🐘 Hathi OTP (@Hathi_otp_bot)'],
+      ['hermes', '📨 Hermeshu (@HermeshuOTPROBOT)'],
+      ['chauhan', '🔐 HardXotp (@HardXotp_Bot)'],
+      ['firebase', '🔥 Firebase SSE Pool'],
+      ['fb_itryiget', '🔥+⚡ Firebase + I Try I Get'],
+    ];
+    const buttons = options.map(([id, lbl]) => [
+      Markup.button.callback(cur === id ? `${lbl} ✅` : lbl, `otpsource_set_${id}`),
+    ]);
+    buttons.push([Markup.button.callback('🏠 Dashboard', 'act_dash')]);
+    return {
+      text: lines.join('\n'),
+      extra: { parse_mode: 'HTML', ...Markup.inlineKeyboard(buttons) },
+    };
+  }
+
+  async function setOtpSource(ctx, target) {
+    const id = String(target || '').toLowerCase();
+    const valid = new Set(['itryiget', 'hathi', 'hermes', 'chauhan', 'firebase', 'fb_itryiget']);
+    if (!valid.has(id)) return false;
+
+    // Cleanly stop any running activity before switching OTP source
+    try { await slotManager.stopAll({ gracefulMs: 10_000, persistStopped: true }); } catch {}
+    try {
+      if (otpEngine?.running) await otpEngine.stop({ gracefulMs: 8_000 });
+    } catch {}
+    db.setSetting('running', false);
+    db.setSetting('engineRunning', false);
+    db.setSetting('otpSource', id);
+
+    if (id === 'firebase') {
+      db.setSetting('firebaseMode', true);
+    } else if (id === 'fb_itryiget') {
+      db.setSetting('firebaseMode', false);
+      db.setSetting('defaultOtpBot', 'itryiget');
+      slotManager.setAllSlotsOtpBot('itryiget');
+    } else {
+      db.setSetting('firebaseMode', false);
+      db.setSetting('defaultOtpBot', id);
+      slotManager.setAllSlotsOtpBot(id);
+    }
+
+    await ctx.reply(
+      `✅ <b>OTP Source set:</b> ${esc(otpSourceLabel(id))}\n\nAb Dashboard se <b>🚀 START ALL</b> dabao.`,
+      { parse_mode: 'HTML' },
+    ).catch(() => {});
+    return true;
+  }
+
+  bot.command(['otpsource', 'source'], async (ctx) => {
+    const { text, extra } = buildOtpSourcePanel();
+    await ctx.reply(text, extra);
+  });
+
+  bot.action('otp_source_panel', async (ctx) => {
+    await ctx.answerCbQuery().catch(() => {});
+    const { text, extra } = buildOtpSourcePanel();
+    await ctx.editMessageText(text, extra).catch(() => ctx.reply(text, extra));
+  });
+
+  bot.action(/^otpsource_set_(.+)$/, async (ctx) => {
+    const target = ctx.match?.[1] || '';
+    await ctx.answerCbQuery('OTP Source update ho raha hai…').catch(() => {});
+    await setOtpSource(ctx, target);
+    const { text, extra } = buildOtpSourcePanel();
+    await ctx.editMessageText(text, extra).catch(() => {});
+  });
+
   // Provider switch: answerCbQuery PEHLE (toast turant), phir kaam, phir panel.
   // Panel edit fail ho (purana message delete ho gaya / 48h limit) to naya reply —
   // warna user ko lagta hai click ne kuch kiya hi nahi.
@@ -2159,7 +2260,12 @@ export function registerBotUi({
   });
 
   bot.action('act_start_all', async (ctx) => {
-    await ctx.answerCbQuery('🚀 Starting slots...').catch(() => {});
+    await ctx.answerCbQuery('🚀 Starting...').catch(() => {});
+    const src = currentOtpSource();
+    if (src === 'fb_itryiget' && otpEngine && !otpEngine.running) {
+      db.setSetting('engineRunning', true);
+      otpEngine.start().catch(() => {});
+    }
     const res = await slotManager.startAll();
     const { text, extra } = buildDashboard();
     await editOrReply(ctx, text, extra);
@@ -2169,8 +2275,12 @@ export function registerBotUi({
   });
 
   bot.action('act_stop_all', async (ctx) => {
-    await ctx.answerCbQuery('🛑 Stopping slots cleanly...').catch(() => {});
-    await slotManager.stopAll({ gracefulMs: 15_000, persistStopped: true });
+    await ctx.answerCbQuery('🛑 Stopping all activity cleanly...').catch(() => {});
+    db.setSetting('engineRunning', false);
+    await Promise.allSettled([
+      slotManager.stopAll({ gracefulMs: 15_000, persistStopped: true }),
+      otpEngine?.running ? otpEngine.stop({ gracefulMs: 8_000 }) : Promise.resolve(),
+    ]);
     const { text, extra } = buildDashboard();
     await editOrReply(ctx, text, extra);
   });

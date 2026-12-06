@@ -353,9 +353,17 @@ async function main() {
   //   SLOTS      = Telegram accounts se JSON
   // Ye do alag cheezein hain aur SAATH chal sakti hain. Pehle `if/else`
   // tha — engine start karte hi slots band ho jate the (aur ulta bhi).
+  if (!db.getSetting('stopped_once_v1', false)) {
+    db.setSetting('running', false);
+    db.setSetting('engineRunning', false);
+    db.setSetting('stopped_once_v1', true);
+    console.log('[Boot] Stopped all previous running activity (stopped_once_v1) — waiting for user start.');
+  }
+
   const engineWasRunning = db.getSetting('engineRunning', false);
   const slotsWereRunning = db.getSetting('running', false);
-  const autoStartSwiggyEngine = activeProviderName() === 'swiggy' && (engineWasRunning || slotsWereRunning);
+  const savedOtpSource = String(db.getSetting('otpSource', '') || '').toLowerCase();
+  const autoStartSwiggyEngine = activeProviderName() === 'swiggy' && (engineWasRunning || slotsWereRunning) && (savedOtpSource === '' || savedOtpSource === 'fb_itryiget' || savedOtpSource === 'firebase');
 
   if (cfgNow.autoResume && ((engineWasRunning && !(activeProviderName() === 'blinkit_plus' && slotsWereRunning && accountCount > 0)) || autoStartSwiggyEngine)) {
     console.log('[Boot] Auto-resuming OTP engine (stream mode)...');
