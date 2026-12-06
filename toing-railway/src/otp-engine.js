@@ -283,7 +283,9 @@ export class OtpEngine {
         cancelRef.cancelled = true;
         this._log('error', `scan: ${String(err?.message || err).slice(0, 100)}`);
       }
-      if (batchTimedOut) { /* move immediately to next batch */ }
+      if (batchTimedOut) {
+        this._log('info', `⏱ scan batch 6s cap (cursor=${this._scanCursor}, stock=${this.stock.length}, scans=${this.stats.scans})`);
+      }
       this.lastScan = { at: Date.now(), added, error: added ? '' : this.lastScan.error };
 
       if (this.stock.length === 0 && this.inflight.size === 0 && added === 0) {
@@ -428,9 +430,17 @@ export class OtpEngine {
         });
         if (!claim.ok) { this._drop(phone); continue; }
 
-        // Ensure SSE stream is open for THIS number's Firebase panel before sendOtp!
+        // Ensure SSE stream is OPEN for THIS number's Firebase panel before sendOtp!
         const srcKey = this._sourceKey(item.source);
-        this.hub.ensurePanelStream(item.source, { maxStreams: isSwiggy ? 180 : 120 });
+        const streamReady = await this.hub.ensurePanelStreamReady(item.source, {
+          maxStreams: isSwiggy ? 180 : 120,
+          waitMs: 2_500,
+        });
+        if (!streamReady) {
+          this.db.releaseClaim(phone, laneId);
+          this._drop(phone);
+          continue;
+        }
 
         // 2. probe — mode decide
         this._setStage(phone, E_STAGE.PROBING);

@@ -273,6 +273,20 @@ export class OtpHub {
     return this._openStream(source, key, { quiet: true });
   }
 
+  async ensurePanelStreamReady(source, { maxStreams = 180, waitMs = 2_500 } = {}) {
+    const stream = this.ensurePanelStream(source, { maxStreams });
+    if (!stream) return false;
+    if (stream.state === STREAM_STATE.OPEN) return true;
+    if (stream.state === STREAM_STATE.FAILED) return false;
+    const deadline = Date.now() + Math.max(200, Number(waitMs) || 2_500);
+    while (Date.now() < deadline) {
+      if (stream.state === STREAM_STATE.OPEN) return true;
+      if (stream.state === STREAM_STATE.FAILED || stream.state === STREAM_STATE.CLOSED) return false;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    return stream.state === STREAM_STATE.OPEN;
+  }
+
   // Naya stream add hote hi chalu karo (source baad me add hua ho).
   syncPanels(sources = []) {
     const wanted = new Set();

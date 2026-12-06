@@ -160,7 +160,7 @@ function buildUrl(source, nodePath = '', params = {}) {
   return `${base}/${p ? `${p}.json` : '.json'}${q ? `?${q}` : ''}`;
 }
 
-export async function fbGet(source, nodePath, params = {}, { timeoutMs = 30_000, fetchImpl = fetch } = {}) {
+export async function fbGet(source, nodePath, params = {}, { timeoutMs = 30_000, maxBytes = 2_000_000, fetchImpl = fetch } = {}) {
   const ms = Math.max(1_000, Number(timeoutMs) || 30_000);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(new Error(`Firebase timeout (${ms}ms)`)), ms);
@@ -171,7 +171,31 @@ export async function fbGet(source, nodePath, params = {}, { timeoutMs = 30_000,
       const txt = await res.text().catch(() => '');
       throw new Error(`Firebase ${res.status} (GET ${cleanPath(nodePath)}) ${txt.slice(0, 120)}`.trim());
     }
-    const data = await res.json();
+    const cl = Number(res.headers?.get?.('content-length') || 0);
+    if (maxBytes > 0 && cl > maxBytes) {
+      ctrl.abort(new Error(`Firebase payload too large (${cl} bytes)`));
+      throw new Error(`Firebase payload too large (${cl} bytes)`);
+    }
+    let data;
+    if (maxBytes > 0 && res.body && typeof res.body.getReader === 'function') {
+      const reader = res.body.getReader();
+      const chunks = [];
+      let total = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          try { await reader.cancel(); } catch {}
+          throw new Error(`Firebase payload too large (>${maxBytes} bytes)`);
+        }
+        chunks.push(value);
+      }
+      const text = Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength))).toString('utf8');
+      data = text ? JSON.parse(text) : null;
+    } else {
+      data = await res.json();
+    }
     const firebaseError = _firebaseErrorMessage(data);
     if (firebaseError) {
       throw new Error(`Firebase error (GET ${cleanPath(nodePath)}): ${firebaseError.slice(0, 160)}`);
