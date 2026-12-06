@@ -816,10 +816,10 @@ export class SlotWorker {
       const isSwiggy = this._providerTag() === 'swiggy';
       const otpBudgetMs = otpSessionRelease
         ? Math.min(rawOtpBudgetMs, 13_000)
-        : (isBlinkitPlus ? Math.min(rawOtpBudgetMs, 18_000) : (isSwiggy ? Math.min(rawOtpBudgetMs, 16_000) : rawOtpBudgetMs));
+        : (isBlinkitPlus ? Math.min(rawOtpBudgetMs, 14_500) : (isSwiggy ? Math.min(rawOtpBudgetMs, 16_000) : rawOtpBudgetMs));
       const effectiveRefreshMs = otpSessionRelease
         ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 900)
-        : (isBlinkitPlus ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 850) : (isSwiggy ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 950) : cfg.otpRefreshMs));
+        : (isBlinkitPlus ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 750) : (isSwiggy ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 950) : cfg.otpRefreshMs));
       const otpStartedAt = Date.now();
       const otpDeadline = otpStartedAt + otpBudgetMs;
       const rejectedCodes = new Set();
@@ -1325,8 +1325,9 @@ export class SlotWorker {
       // Tiny randomized jitter keeps 50 slots desynchronized (smoother throughput, fewer 429 bursts)
       this._setStage('idle', '');
       const cfg = this.getRuntimeConfig();
-      const minJ = Math.max(0, Number(cfg.slotJitterMinMs) || 200);
-      const maxJ = Math.max(minJ, Number(cfg.slotJitterMaxMs) || 800);
+      const isFastBlinkit = this._providerTag() === 'blinkit_plus';
+      const minJ = isFastBlinkit ? 50 : Math.max(0, Number(cfg.slotJitterMinMs) || 200);
+      const maxJ = isFastBlinkit ? 200 : Math.max(minJ, Number(cfg.slotJitterMaxMs) || 800);
       const jitter = this._lastCycleWasFastSkip
         ? Math.min(350, minJ)
         : (minJ + Math.floor(Math.random() * (maxJ - minJ + 1)));
