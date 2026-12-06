@@ -326,9 +326,26 @@ export function _parseClientsPool(raw) {
     const joined = String(c.joined || '').trim();
     const candidates = [
       c.mobNo,
+      c.mob_no,
       c.mobile,
+      c.phoneNumber,
+      c.phone_number,
+      c.phone,
+      c.phoneNo,
       c.number,
-      ...(Array.isArray(c.sims) ? c.sims.map((s) => s?.phoneNumber) : []),
+      c.simNumber,
+      c.sim1,
+      c.sim2,
+      c.msisdn,
+      c.contact,
+      ...(c.sim && typeof c.sim === 'object'
+        ? [c.sim.phoneNumber, c.sim.phone_number, c.sim.number, c.sim.mobNo, c.sim.mobile, c.sim.phone]
+        : []),
+      ...(Array.isArray(c.sims)
+        ? c.sims.flatMap((s) => (s && typeof s === 'object'
+          ? [s.phoneNumber, s.phone_number, s.number, s.mobNo, s.mobile, s.phone]
+          : [s]))
+        : []),
     ];
 
     const localSeen = new Set();

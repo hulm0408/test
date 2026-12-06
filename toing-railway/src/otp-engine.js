@@ -371,12 +371,11 @@ export class OtpEngine {
         this.stats.scans += 1;
         if (cancelRef.cancelled || !pool?.length) continue;
 
-        const hasAnyProven = pool.some((e) => e?.smsProven === true && e?.online === true);
         let panelAdded = 0;
         for (const entry of pool) {
-          if (added >= needed || panelAdded >= maxPerPanel || cancelRef.cancelled || !this._running()) break;
+          if (added >= needed || panelAdded >= 10 || cancelRef.cancelled || !this._running()) break;
           if (entry?.online !== true) continue;
-          if (isSwiggy && hasAnyProven && entry?.smsProven === false) continue;
+          if (isSwiggy && !entry?.smsProven) continue;
           const phone = String(entry?.phone || '');
           if (!phone || this.stockSeen.has(phone) || this.inflight.has(phone)) continue;
           if (/-?DUMMY/i.test(String(entry?.deviceId || ''))) continue;
