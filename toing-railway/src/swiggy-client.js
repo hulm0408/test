@@ -37,7 +37,7 @@ export class SwiggyClient {
   constructor({
     getBaseUrl = () => 'https://storelex.store/swiggy_web',
     getAccessKey = () => 'SWG-WZEY-9089-69ZS',
-    concurrency = 40,
+    concurrency = 60,
     logger = console,
     fetchImpl = fetch,
   } = {}) {
@@ -45,7 +45,7 @@ export class SwiggyClient {
     this.getAccessKey = typeof getAccessKey === 'function' ? getAccessKey : () => String(getAccessKey || '');
     this.logger = logger;
     this.fetchImpl = fetchImpl;
-    this.semaphore = new AsyncSemaphore(Math.max(1, Number(concurrency) || 40));
+    this.semaphore = new AsyncSemaphore(Math.max(1, Number(concurrency) || 60));
     this.metrics = {
       checkMobile: 0,
       sendOtp: 0,
@@ -172,7 +172,7 @@ export class SwiggyClient {
     if (!res.ok || res.data?.success === false) {
       const reason = failReason(res.data, res.status);
       const suspended = /(suspend|deactivat|permanently\s*block|account\s*locked)/i.test(reason);
-      const rateBlocked = res.status === 429 || /(too\s*many\s*otp|try\s*again.*hour|limit\s*exceed|otp\s*limit)/i.test(reason);
+      const rateBlocked = res.status === 429 || /(too\s*many\s*otp|daily\s*limit|try\s*again.*hour|limit\s*exceed|otp\s*limit)/i.test(reason);
       return {
         ok: false,
         status: res.status,

@@ -151,10 +151,11 @@ export class OtpEngine {
 
     const cfg = this.getRuntimeConfig();
     const isBlinkitPlus = this._providerTag() === 'blinkit_plus';
+    const isSwiggy = this._providerTag() === 'swiggy';
     const streamSources = this._streamSources(sources);
     this.hub.startPanels(streamSources);
-    const sendN = clamp(cfg.engineSendWorkers ?? (isBlinkitPlus ? 25 : 8), 1, 40);
-    const verifyN = clamp(cfg.engineVerifyWorkers ?? 6, 1, 40);
+    const sendN = clamp(cfg.engineSendWorkers ?? (isSwiggy ? 40 : (isBlinkitPlus ? 25 : 8)), 1, 50);
+    const verifyN = clamp(cfg.engineVerifyWorkers ?? (isSwiggy ? 30 : 6), 1, 40);
     this._log('info', `🏭 ENGINE start — ${streamSources.length}/${sources.length} panels streaming, `
       + `send:${sendN} verify:${verifyN}`);
 
@@ -220,7 +221,8 @@ export class OtpEngine {
   }
 
   _streamSources(sources) {
-    const maxS = clamp(this.getRuntimeConfig?.()?.engineMaxStreams ?? 80, 10, 120);
+    const isSwiggy = this._providerTag() === 'swiggy';
+    const maxS = clamp(this.getRuntimeConfig?.()?.engineMaxStreams ?? (isSwiggy ? 140 : 80), 10, 180);
     return (sources || []).slice(0, maxS);
   }
 
@@ -256,7 +258,7 @@ export class OtpEngine {
     let emptyScans = 0;
     while (this._running()) {
       const cfg = this.getRuntimeConfig();
-      const target = clamp(cfg.engineStockTarget ?? (this._providerTag() === 'blinkit_plus' ? 300 : 120), 5, 5_000);
+      const target = clamp(cfg.engineStockTarget ?? (this._providerTag() === 'swiggy' ? 400 : (this._providerTag() === 'blinkit_plus' ? 300 : 120)), 5, 5_000);
       let added = 0;
       try {
         if (this.stock.length < target) added = await this._refill(target);
@@ -375,7 +377,8 @@ export class OtpEngine {
       try {
         const cfg = this.getRuntimeConfig();
         const isBlinkitPlus = this._providerTag() === 'blinkit_plus';
-        const otpTimeoutMs = clamp(cfg.engineOtpWaitMs ?? (isBlinkitPlus ? 15_000 : 180_000), 10_000, 600_000);
+        const isSwiggy = this._providerTag() === 'swiggy';
+        const otpTimeoutMs = clamp(cfg.engineOtpWaitMs ?? ((isBlinkitPlus || isSwiggy) ? 14_000 : 180_000), 10_000, 600_000);
 
         // 1. claim
         const claim = this.db.tryClaimPhone(phone, laneId, {
@@ -437,6 +440,17 @@ export class OtpEngine {
 
           this.stats.sendFails += 1;
           const reason = String(sendRes?.reason || 'send_otp failed');
+          if (sendRes?.suspended || Number(sendRes?.retryCooldownMs) > 0) {
+            try {
+              this.db.markNumberUsed(phone, {
+                status: sendRes.suspended ? 'suspended' : 'send_otp_blocked',
+                slotId: laneId,
+                cooldownMs: sendRes.suspended ? 3 * 24 * 60 * 60_000 : Number(sendRes.retryCooldownMs),
+                source: 'otp_engine',
+                service: this._providerTag(),
+              });
+            } catch { /* ignore */ }
+          }
           // already registered → login mode se ek retry (Toing behaviour)
           if (/already\s*registered/i.test(reason) && mode !== 'login') {
             const retry = await this.toingClient.sendOtp(phone, { shouldAbort: () => !this._running() })
@@ -466,6 +480,7 @@ export class OtpEngine {
           sid: String(sendRes?.sid || ''),
           tid: String(sendRes?.tid || ''),
           deviceId: String(sendRes?.deviceId || ''),
+          key: String(sendRes?.key || ''),
         };
 
         // 5. OTP ka intezaar — PUSH se aayega, polling nahi

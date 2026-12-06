@@ -147,7 +147,7 @@ async function main() {
   const swiggyClient = new SwiggyClient({
     getBaseUrl: () => getRuntimeConfig().swiggyBaseUrl,
     getAccessKey: () => getRuntimeConfig().swiggyAccessKey,
-    concurrency: 25,
+    concurrency: 60,
     logger: console,
   });
 
@@ -355,9 +355,9 @@ async function main() {
   // tha — engine start karte hi slots band ho jate the (aur ulta bhi).
   const engineWasRunning = db.getSetting('engineRunning', false);
   const slotsWereRunning = db.getSetting('running', false);
-  const autoStartBlinkitEngine = false;
+  const autoStartSwiggyEngine = activeProviderName() === 'swiggy' && (engineWasRunning || slotsWereRunning);
 
-  if (cfgNow.autoResume && engineWasRunning && !(activeProviderName() === 'blinkit_plus' && slotsWereRunning && accountCount > 0)) {
+  if (cfgNow.autoResume && ((engineWasRunning && !(activeProviderName() === 'blinkit_plus' && slotsWereRunning && accountCount > 0)) || autoStartSwiggyEngine)) {
     console.log('[Boot] Auto-resuming OTP engine (stream mode)...');
     otpEngine.start().catch((err) => console.warn('[Boot] Engine auto-resume error:', err?.message || err));
   }
