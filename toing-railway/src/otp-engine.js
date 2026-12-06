@@ -434,7 +434,7 @@ export class OtpEngine {
         const srcKey = this._sourceKey(item.source);
         const streamReady = await this.hub.ensurePanelStreamReady(item.source, {
           maxStreams: isSwiggy ? 180 : 120,
-          waitMs: 2_500,
+          waitMs: 5_000,
         });
         if (!streamReady) {
           this.db.releaseClaim(phone, laneId);

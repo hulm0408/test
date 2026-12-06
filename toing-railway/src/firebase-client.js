@@ -370,36 +370,40 @@ export function _parseClientsPool(raw) {
   return out;
 }
 
-function _extractPhonesFromMessagesNode(msgs, maxPhones = 2) {
+const IGNORE_PHONE_LINE_RE = /(?:helpline|customer\s*care|toll\s*free|support|call\s*(?:us|on|at)|dial|contact|whatsapp|complaint)/i;
+const SELF_PHONE_LINE_RE = /(?:your\s+(?:mobile|phone|jio|airtel|vi|bsnl)?\s*(?:no|num|number)|recharged?\s+(?:for|on)|validity\s+of|plan\s+(?:for|on)|sim\s*[12])/i;
+
+function _extractPhonesFromMessagesNode(msgs, maxPhones = 1) {
   if (!msgs || typeof msgs !== 'object') return [];
   const entries = Array.isArray(msgs) ? msgs : Object.values(msgs);
-  const out = [];
-  const seen = new Set();
-  for (let i = entries.length - 1; i >= 0 && entries.length - i <= 35; i -= 1) {
+  const counts = new Map();
+  const addScore = (p, w) => {
+    if (!p) return;
+    counts.set(p, (counts.get(p) || 0) + w);
+  };
+  for (let i = entries.length - 1; i >= 0 && entries.length - i <= 50; i -= 1) {
     const mv = entries[i];
     if (!mv || typeof mv !== 'object') continue;
-    for (const k of ['receiver', 'to', 'recipient', 'phone', 'phoneNumber', 'mobNo', 'mobile', 'number', 'simNumber', 'sim']) {
-      const p = normalizePoolPhone(mv[k]);
-      if (p && !seen.has(p)) {
-        seen.add(p);
-        out.push(p);
-        if (out.length >= maxPhones) return out;
-      }
+    for (const k of ['to', 'receiver', 'simNumber', 'sim_number', 'myNumber']) {
+      addScore(normalizePoolPhone(mv[k]), 10);
     }
     const body = String(mv.body ?? mv.message ?? mv.text ?? mv.sms ?? mv.msg ?? mv.content ?? '');
-    if (body) {
-      const m = body.match(/(?:\+?91[\s-]*)?(?<![\d])([6-9]\d{4})[\s-]?(\d{5})(?![\d])/);
-      if (m) {
-        const p = m[1] + m[2];
-        if (!seen.has(p)) {
-          seen.add(p);
-          out.push(p);
-          if (out.length >= maxPhones) return out;
-        }
+    if (!body) continue;
+    for (const line of body.split(/\r?\n/)) {
+      if (IGNORE_PHONE_LINE_RE.test(line)) continue;
+      const weight = SELF_PHONE_LINE_RE.test(line) ? 5 : 1;
+      const re = /(?:\+?91[\s-]*)?(?<![\d])([6-9]\d{4})[\s-]?(\d{5})(?![\d])/g;
+      let m;
+      while ((m = re.exec(line)) !== null) {
+        addScore(m[1] + m[2], weight);
       }
     }
   }
-  return out;
+  return [...counts.entries()]
+    .filter(([, score]) => score >= 2)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, maxPhones)
+    .map(([p]) => p);
 }
 
 async function _fetchDevicePhonesFromMessages(source, msgPath, cid, { timeoutMs = 2_500, fetchImpl = fetch } = {}) {
