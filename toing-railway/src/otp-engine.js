@@ -323,7 +323,7 @@ export class OtpEngine {
     if (!allSources.length) return 0;
 
     // Rotating window across ALL 7000+ Firebase panels so we never get stuck on the first 140.
-    const batchSize = Math.min(allSources.length, 150);
+    const batchSize = Math.min(allSources.length, 200);
     const startIdx = this._scanCursor % allSources.length;
     const sources = [];
     for (let i = 0; i < batchSize; i += 1) {
@@ -333,11 +333,11 @@ export class OtpEngine {
 
     const cfg = this.getRuntimeConfig();
     const isSwiggy = this._providerTag() === 'swiggy';
-    const parallel = isSwiggy ? 50 : clamp(cfg.engineScanParallel ?? 24, 1, 50);
-    const scanMs = isSwiggy ? 2_500 : clamp(cfg.engineScanMs ?? 8_000, 2_000, 40_000);
+    const parallel = isSwiggy ? 60 : clamp(cfg.engineScanParallel ?? 24, 1, 60);
+    const scanMs = isSwiggy ? 2_000 : clamp(cfg.engineScanMs ?? 8_000, 2_000, 40_000);
     const needed = want - this.stock.length;
     const now = Date.now();
-    const maxPerPanel = 8;
+    const maxPerPanel = this.stock.length < 200 ? 40 : 12;
 
     let added = 0;
     let cursor = 0;

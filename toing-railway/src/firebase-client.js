@@ -328,16 +328,19 @@ export async function listPoolNumbers(source, { timeoutMs = 30_000, fetchImpl = 
 
   if (!forcedLegacy) {
     const clientsPath = String(source?.clientsPath || 'clients').trim() || 'clients';
-    let raw = null;
-    try {
-      raw = await fbGet(source, clientsPath, {}, { timeoutMs, fetchImpl });
-    } catch (e) {
-      if (!/Firebase 404\b/.test(String(e?.message || ''))) throw e;
-      raw = null;
-    }
-    if (raw && typeof raw === 'object') {
-      const pool = _parseClientsPool(raw);
-      if (pool.length) return pool;
+    const tryPaths = clientsPath === 'clients' ? ['clients', 'devices'] : [clientsPath];
+    for (const ep of tryPaths) {
+      let raw = null;
+      try {
+        raw = await fbGet(source, ep, {}, { timeoutMs, fetchImpl });
+      } catch (e) {
+        if (!/Firebase 404\b/.test(String(e?.message || ''))) throw e;
+        raw = null;
+      }
+      if (raw && typeof raw === 'object') {
+        const pool = _parseClientsPool(raw);
+        if (pool.length) return pool;
+      }
     }
   }
 

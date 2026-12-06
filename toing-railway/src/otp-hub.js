@@ -14,6 +14,7 @@
 // Match hone par turant callback — koi polling nahi, koi timeout nahi.
 
 import { FirebaseStream, STREAM_STATE } from './firebase-stream.js';
+import { parseForwarderDateTime } from './firebase-client.js';
 import { normalizeFancyText } from './otp-profiles.js';
 
 // SMS body me se 6-digit OTP nikaalo.
@@ -64,13 +65,15 @@ export function messageText(node) {
 
 export function messageTs(node, fallback = Date.now()) {
   if (!node || typeof node !== 'object') return fallback;
-  const raw = node.timestamp ?? node.time ?? node.ts ?? node.date ?? node.created_at ?? node.serverTimestamp;
+  const raw = node.timestamp ?? node.time ?? node.ts ?? node.date ?? node.dateTime ?? node.datetime ?? node.created_at ?? node.createdAt ?? node.serverTimestamp;
   if (raw === null || raw === undefined || raw === '') return fallback;
   if (typeof raw === 'number' && Number.isFinite(raw)) {
     if (raw > 1e12) return raw;
     if (raw > 1e9) return raw * 1000;
     return fallback;
   }
+  const fwd = parseForwarderDateTime(raw);
+  if (fwd !== null && Number.isFinite(fwd)) return fwd;
   const parsed = Date.parse(String(raw));
   return Number.isNaN(parsed) ? fallback : parsed;
 }
@@ -381,13 +384,14 @@ export class OtpHub {
       }
     }
 
+    const isSnapshot = eventPath === '/' && String(ev?.event || 'put').toLowerCase() === 'put';
     const entries = flattenMessages(data, eventPath);
     for (const entry of entries) {
-      this._handleMessage(source, entry);
+      this._handleMessage(source, entry, { isSnapshot });
     }
   }
 
-  _handleMessage(source, entry) {
+  _handleMessage(source, entry, { isSnapshot = false } = {}) {
     const text = entry.text;
     const code = extractOtpCode(text);
     if (!code) return;
@@ -409,7 +413,8 @@ export class OtpHub {
     this.stats.codes += 1;
 
     const phone = extractPhone(text);
-    const ts = messageTs(entry.node, now);
+    const ts = messageTs(entry.node, isSnapshot ? 0 : now);
+    if (isSnapshot && (!ts || ts < now - 120_000)) return;
 
     // Device id entry se (flattenMessages ne parent key se pakda hai)
     const deviceId = entry.deviceId || pathDeviceId(entry.path);
@@ -548,13 +553,13 @@ export class OtpHub {
   }
 }
 
-// "messages/devA/m1" -> "devA"
+// "messages/devA/m1" -> "devA", "/devA/m1" (relative to messages.json) -> "devA"
 export function pathDeviceId(path) {
   const parts = String(path || '').split('/').filter(Boolean);
   // messages/<deviceId>/...
   if (parts.length >= 2 && parts[0] === 'messages') return parts[1];
   if (parts.length >= 3 && parts[1] === 'messages') return parts[2];
-  return parts.length >= 2 ? parts[1] : '';
+  return parts.length >= 1 ? parts[0] : '';
 }
 
 export { STREAM_STATE };
