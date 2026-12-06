@@ -151,10 +151,11 @@ export class OtpEngine {
 
     const cfg = this.getRuntimeConfig();
     const isBlinkitPlus = this._providerTag() === 'blinkit_plus';
-    this.hub.startPanels(sources);
-    const sendN = clamp(cfg.engineSendWorkers ?? (isBlinkitPlus ? 45 : 8), 1, 60);
-    const verifyN = clamp(cfg.engineVerifyWorkers ?? 6, 1, 60);
-    this._log('info', `🏭 ENGINE start — ${sources.length} panels streaming, `
+    const streamSources = this._streamSources(sources);
+    this.hub.startPanels(streamSources);
+    const sendN = clamp(cfg.engineSendWorkers ?? (isBlinkitPlus ? 25 : 8), 1, 40);
+    const verifyN = clamp(cfg.engineVerifyWorkers ?? 6, 1, 40);
+    this._log('info', `🏭 ENGINE start — ${streamSources.length}/${sources.length} panels streaming, `
       + `send:${sendN} verify:${verifyN}`);
 
     this._loops = [
@@ -216,6 +217,11 @@ export class OtpEngine {
         if (aQ !== bQ) return aQ - bQ;
         return Number(b.okCount || 0) - Number(a.okCount || 0);
       });
+  }
+
+  _streamSources(sources) {
+    const maxS = clamp(this.getRuntimeConfig?.()?.engineMaxStreams ?? 80, 10, 120);
+    return (sources || []).slice(0, maxS);
   }
 
   _isDead(source, now = Date.now()) {
@@ -297,11 +303,11 @@ export class OtpEngine {
   }
 
   async _refill(want) {
-    const sources = this._liveSources();
+    const sources = this._streamSources(this._liveSources());
     if (!sources.length) return 0;
 
     const cfg = this.getRuntimeConfig();
-    const parallel = clamp(cfg.engineScanParallel ?? 24, 1, 128);
+    const parallel = clamp(cfg.engineScanParallel ?? 12, 1, 32);
     const scanMs = clamp(cfg.engineScanMs ?? 8_000, 2_000, 40_000);
     const needed = want - this.stock.length;
     const now = Date.now();
@@ -680,8 +686,9 @@ export class OtpEngine {
       await this._sleep(30_000);
       if (!this._running()) break;
       try {
-        this.hub.syncPanels(this._liveSources());
-        const restarted = this.hub.revalidateStreams(this._liveSources());
+        const live = this._streamSources(this._liveSources());
+        this.hub.syncPanels(live);
+        const restarted = this.hub.revalidateStreams(live);
         if (restarted) this._log('info', `♻️ ${restarted} stale stream restart kiye`);
       } catch (err) {
         this._log('error', `watch: ${String(err?.message || err).slice(0, 90)}`);
