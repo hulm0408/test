@@ -98,7 +98,7 @@ export class BlinkitClient {
     fetchImpl = null,
     logger = null,
     timeouts = {},
-    concurrency = 15,
+    concurrency = 6,
     getAccessKey = null,
     getBaseUrl = null,
   } = {}) {
@@ -117,7 +117,7 @@ export class BlinkitClient {
     this.accessKey = this._resolveKey();
     this.fetchImpl = fetchImpl || globalThis.fetch;
     this.logger = logger;
-    this.concurrency = Math.max(1, Number(concurrency) || 12);
+    this.concurrency = Math.max(1, Math.min(8, Number(concurrency) || 6));
     this.timeouts = {
       validateMs: 15_000,
       checkMs: 20_000,
@@ -301,7 +301,7 @@ export class BlinkitClient {
       };
     }
 
-    if (this.forceSms && res.ok && res.data?.success && res.data?.is_old && !res.data?.sms_sent) {
+    if (this.forceSms && res.ok && res.data?.success && res.data?.is_old && res.data?.sms_sent === false) {
       res = await this._slot(() => this._request('/api/login/send-otp', {
         method: 'POST',
         body: { mobile: phone, force_sms: true },
@@ -314,8 +314,16 @@ export class BlinkitClient {
         ok: false,
         status: res.status,
         keyInvalid: res.status === 401 || res.status === 403,
-        retryCooldownMs: res.status === 429 ? 5_000 : 0,
+        retryCooldownMs: res.status === 429 ? 5_000 : (res.status >= 500 ? 3_000 : 0),
         reason: failReason(res.data, res.status),
+      };
+    }
+
+    if (res.data?.sms_sent === false) {
+      return {
+        ok: false,
+        status: res.status,
+        reason: 'Blinkit: sms_sent=false (OTP SMS trigger nahi hua)',
       };
     }
 
