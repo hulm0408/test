@@ -11,10 +11,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, Number(ms) ||
 
 export class BotClickPacer {
   constructor({
-    claimGapMs = 150,
-    busyClaimGapMs = 280,
-    congestedClaimGapMs = 520,
-    refreshGapMs = 90,
+    claimGapMs = 100,
+    busyClaimGapMs = 180,
+    congestedClaimGapMs = 380,
+    refreshGapMs = 70,
     congestionWindowMs = 8_000,
   } = {}) {
     this.claimGapMs = Math.max(0, Number(claimGapMs) || 0);
