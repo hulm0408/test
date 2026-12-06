@@ -1135,6 +1135,34 @@ export class SlotWorker {
       this._setStage('exporting', lockedPhone);
       this.db.updateClaimStage(lockedPhone, this.account.id, 'exporting');
 
+      if (this._providerTag() === 'blinkit_plus' && typeof this.toingClient.checkFlat50Coupon === 'function') {
+        const couponRes = await this.toingClient.checkFlat50Coupon(lockedPhone, {
+          shouldAbort: () => this._isAborted(),
+        });
+        if (couponRes?.aborted || this._isAborted()) return;
+        console.log(`[Slot #${this.slotNo}] 🏷 COUPON_CHECK ${lockedPhone} | eligible=${couponRes?.eligible} | ${couponRes?.reason || ''}`);
+        if (couponRes?.ok && couponRes.eligible === false) {
+          const delRes = await this.toingClient.deleteAccount?.(lockedPhone);
+          const removedPhone = lockedPhone;
+          this.db.markNumberUsed(removedPhone, {
+            status: 'no_flat50_removed',
+            slotId: this.account.id,
+            cooldownDays: 1,
+            source: 'coupon_check',
+            service: this._providerTag(),
+          });
+          lockedPhone = '';
+          this._logNumberEvent({
+            phone: removedPhone,
+            outcome: 'drop',
+            reason: 'no_flat50_offer',
+            detail: `₹50 off on ₹199 nahi tha — account removed (${delRes?.ok ? 'deleted' : delRes?.reason || 'delete_err'})`,
+            durationMs: Date.now() - cycleStart,
+          });
+          return;
+        }
+      }
+
       const exportRes = await this.toingClient.exportAccount(lockedPhone, {
         otpState: activeSendRes,
         preferredKey: activeSendRes.key || '',

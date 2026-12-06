@@ -368,6 +368,70 @@ export class BlinkitClient {
     return { ok: true, data: res.data, link };
   }
 
+  async checkFlat50Coupon(mobile, { shouldAbort = null } = {}) {
+    if (shouldAbort?.()) return { ok: false, aborted: true, eligible: null };
+    const phone = normPhone(mobile);
+    if (!phone) return { ok: false, eligible: null, reason: 'invalid mobile' };
+    this.refreshKey();
+
+    const res = await this._slot(() => this._request('/api/bulk/coupon_check', {
+      method: 'POST',
+      body: { mobile: phone },
+      timeoutMs: this.timeouts.exportMs,
+      retries: 1,
+    }));
+
+    if (!res.ok || !res.data || typeof res.data !== 'object') {
+      return { ok: false, eligible: null, status: res.status, reason: failReason(res.data, res.status) };
+    }
+
+    const d = res.data;
+    const statusLow = String(d.status || '').trim().toLowerCase();
+    const desc = cleanText(d.desc || d.message || d.detail || d.title || '', 180);
+    const promo = Number(d.promo ?? d.discount ?? d.discount_amount ?? d.savings ?? 0) || 0;
+
+    if (statusLow === 'error') {
+      return { ok: false, eligible: null, status: res.status, reason: desc || 'coupon_check error', raw: d };
+    }
+
+    const negRe = /\b(?:no|not|without|blocked|unavailable|expired)\b.*(?:50|coupon|offer|199)|\bno\s*₹?\s*50\b/i;
+    const posRe = /(?:₹|rs\.?|flat)?\s*50\s*(?:off)?|199/i;
+
+    let eligible = false;
+    if (d.has_coupon === true || d.eligible === true || d.coupon === true || d.flat_50 === true || promo >= 50) {
+      eligible = true;
+    } else if (d.has_coupon === false || d.eligible === false || d.coupon === false || d.flat_50 === false) {
+      eligible = false;
+    } else if (posRe.test(desc) && !negRe.test(desc)) {
+      eligible = true;
+    }
+
+    return {
+      ok: true,
+      eligible,
+      promo,
+      reason: desc || (eligible ? '₹50 off on ₹199 active' : 'No ₹50 off on ₹199'),
+      raw: d,
+    };
+  }
+
+  async deleteAccount(mobile, { shouldAbort = null } = {}) {
+    if (shouldAbort?.()) return { ok: false, aborted: true };
+    const phone = normPhone(mobile);
+    if (!phone) return { ok: false, reason: 'invalid mobile' };
+    this.refreshKey();
+
+    const res = await this._slot(() => this._request(
+      `/api/login/account/${encodeURIComponent(phone)}`,
+      { method: 'DELETE', timeoutMs: this.timeouts.validateMs, retries: 1 },
+    ));
+    this.liveMobiles?.delete(phone);
+    if (!res.ok || res.data?.success === false) {
+      return { ok: false, status: res.status, reason: failReason(res.data, res.status) };
+    }
+    return { ok: true, data: res.data };
+  }
+
   hasLiveAccount(mobile) {
     const p = normPhone(mobile);
     return Boolean(p && this.liveMobiles?.has(p));
