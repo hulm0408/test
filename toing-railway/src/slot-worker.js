@@ -835,7 +835,7 @@ export class SlotWorker {
           this.lastError = `OTP timeout on ${timedOutPhone}`;
           const elapsedSec = ((Date.now() - otpStartedAt) / 1000).toFixed(1);
           const rawCoolMin = Number(cfg.otpTimeoutCooldownMin ?? 10);
-          const coolMin = this._providerTag() === 'blinkit_plus' ? Math.max(rawCoolMin, 15) : rawCoolMin;
+          const coolMin = this._providerTag() === 'blinkit_plus' ? Math.min(rawCoolMin, 10) : rawCoolMin;
           if (coolMin > 0) {
             this.db.markNumberUsed(timedOutPhone, {
               status: 'otp_timeout_cool',
@@ -891,7 +891,7 @@ export class SlotWorker {
           this.lastError = `OTP timeout on ${timedOutPhone}`;
           const elapsedSec = ((Date.now() - otpStartedAt) / 1000).toFixed(1);
           const rawCoolMin = Number(cfg.otpTimeoutCooldownMin ?? 10);
-          const coolMin = this._providerTag() === 'blinkit_plus' ? Math.max(rawCoolMin, 15) : rawCoolMin;
+          const coolMin = this._providerTag() === 'blinkit_plus' ? Math.min(rawCoolMin, 10) : rawCoolMin;
           const gotCode = Boolean(otpRes?.ok && otpRes?.code);
           // Sirf refresh attempts asli signal hai — wall-clock nahi. Mock/slow
           // CI me time kam ho sakta hai, par 0 refreshes ka matlab pakka hai ki

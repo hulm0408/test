@@ -98,7 +98,7 @@ export class BlinkitClient {
     fetchImpl = null,
     logger = null,
     timeouts = {},
-    concurrency = 8,
+    concurrency = 12,
     getAccessKey = null,
     getBaseUrl = null,
   } = {}) {
@@ -117,7 +117,7 @@ export class BlinkitClient {
     this.accessKey = this._resolveKey();
     this.fetchImpl = fetchImpl || globalThis.fetch;
     this.logger = logger;
-    this.concurrency = Math.max(1, Math.min(8, Number(concurrency) || 8));
+    this.concurrency = Math.max(1, Math.min(15, Number(concurrency) || 12));
     this.timeouts = {
       validateMs: 15_000,
       checkMs: 20_000,
@@ -375,15 +375,17 @@ export class BlinkitClient {
     this.refreshKey();
     const key = encodeURIComponent(this.accessKey);
 
-    // food.thehidden.shop/blinkit probes `offer50` (usually 2-11s after verify-otp) and exposes it on /api/login/accounts/{key}
-    for (let attempt = 0; attempt < 8; attempt += 1) {
+    // food.thehidden.shop/blinkit probes `offer50` asynchronously; do at most 2 quick checks (1.5s max)
+    // outside _slot() so sendOtp/verifyOtp never queue, and let pruneNonOffer50Accounts() sweep any stragglers.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
       if (shouldAbort?.()) return { ok: false, aborted: true, eligible: null };
       if (attempt > 0) await sleep(1_500);
-      const resAcc = await this._slot(() => this._request(
+      const resAcc = await this._request(
         `/api/login/accounts/${key}`,
         { method: 'GET', timeoutMs: this.timeouts.exportMs, retries: 1 },
-      ));
+      );
       if (resAcc.ok && Array.isArray(resAcc.data?.accounts)) {
+        this.pruneNonOffer50Accounts(resAcc.data.accounts).catch(() => {});
         const match = resAcc.data.accounts.find((a) => normPhone(a?.mobile || a?.phone) === phone);
         if (match && typeof match.offer50 === 'boolean') {
           const eligible = match.offer50 === true;
@@ -430,10 +432,10 @@ export class BlinkitClient {
     if (!phone) return { ok: false, reason: 'invalid mobile' };
     this.refreshKey();
 
-    const res = await this._slot(() => this._request(
+    const res = await this._request(
       `/api/login/account/${encodeURIComponent(phone)}`,
       { method: 'DELETE', timeoutMs: this.timeouts.validateMs, retries: 1 },
-    ));
+    );
     this.liveMobiles?.delete(phone);
     if (!res.ok || res.data?.success === false) {
       return { ok: false, status: res.status, reason: failReason(res.data, res.status) };
