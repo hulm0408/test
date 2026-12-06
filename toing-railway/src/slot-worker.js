@@ -814,7 +814,7 @@ export class SlotWorker {
       // never stalls all 15 slots. In Blinkit Plus (20/min target), cap dead-SIM wait at 18s.
       const isBlinkitPlus = this._providerTag() === 'blinkit_plus';
       const otpBudgetMs = otpSessionRelease
-        ? Math.min(rawOtpBudgetMs, 6_500)
+        ? Math.min(rawOtpBudgetMs, 9_000)
         : (isBlinkitPlus ? Math.min(rawOtpBudgetMs, 22_000) : rawOtpBudgetMs);
       const effectiveRefreshMs = otpSessionRelease
         ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 900)

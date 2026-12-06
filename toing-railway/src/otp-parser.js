@@ -170,10 +170,17 @@ export function otpLengthRange(provider = '') {
 // number par bhej diya gaya -> "Failed to verify OTP" har slot par.
 // Matlab: active provider ka OTP sirf usi brand ke sender se lena chahiye;
 // doosre known brand ke sender us flow me bilkul accept nahi hone chahiye.
+const FOREIGN_BRAND_RE = /\b(?:amzn|amazon|amznshp|paytm|gpay|phonepe|flpkrt|flipkart|ekart|airtel|jio|vi|bsnl|hdfc|icici|sbi|axis|kotak|meesho|myntra|nykaa|zomato|uber|ola|rapido|dream11|irctc|uidai|aadhaar|ajio|bigbasket|cred|bajaj|razorpay|cashfree)\b/i;
+
 export function senderBrand(value = '') {
   if (isBlinkitSender(value)) return 'blinkit';
   if (isZeptoSender(value)) return 'zepto';
   if (isToingSender(value)) return 'toing';
+  const norm = normalizeFancyText(String(value || '')).toLowerCase();
+  for (const tok of norm.split(/[^a-z0-9]+/).filter(Boolean)) {
+    if (tok === 'flpkrt' || tok === 'flipkart' || tok === 'fkrt') return 'flipkart';
+    if (FOREIGN_BRAND_RE.test(tok)) return `other:${tok}`;
+  }
   return '';
 }
 
@@ -186,7 +193,8 @@ export function isForeignProviderSender(senderText = '', provider = '') {
   const p = normalizeFancyText(String(provider || '')).toLowerCase();
   const want = p.includes('blinkit') ? 'blinkit'
     : p.includes('zepto') ? 'zepto'
-      : (p.includes('toing') || p.includes('swiggy') ? 'toing' : '');
+      : p.includes('flipkart') ? 'flipkart'
+        : (p.includes('toing') || p.includes('swiggy') ? 'toing' : '');
   if (!want) return false;
   return brand !== want;
 }
