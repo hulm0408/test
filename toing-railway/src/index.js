@@ -148,7 +148,6 @@ async function main() {
     getAccessKey: () => getRuntimeConfig().swiggyAccessKey,
     concurrency: 25,
     logger: console,
-    fetchImpl,
   });
 
   // 2e. 🛒 Zepto Pro client — Toing/Blinkit ke bilkul same interface par.
