@@ -172,12 +172,13 @@ export class SwiggyClient {
     if (!res.ok || res.data?.success === false) {
       const reason = failReason(res.data, res.status);
       const suspended = /(suspend|deactivat|permanently\s*block|account\s*locked)/i.test(reason);
+      const rateBlocked = res.status === 429 || /(too\s*many\s*otp|try\s*again.*hour|limit\s*exceed|otp\s*limit)/i.test(reason);
       return {
         ok: false,
         status: res.status,
         keyInvalid: res.status === 401 || res.status === 403,
         suspended,
-        retryCooldownMs: res.status === 429 ? 5_000 : 0,
+        retryCooldownMs: rateBlocked ? (/(hour|limit)/i.test(reason) ? 3 * 3600_000 : 60_000) : 0,
         reason,
       };
     }
