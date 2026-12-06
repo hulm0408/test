@@ -166,6 +166,7 @@ export class OtpEngine {
 
     this._loops = [
       this._stockLoop(),
+      this._heartbeatLoop(),
       ...Array.from({ length: sendN }, (_, i) => this._sendLoop(i + 1)),
       ...Array.from({ length: verifyN }, (_, i) => this._verifyLoop(i + 1)),
       this._panelWatchLoop(),
@@ -362,6 +363,7 @@ export class OtpEngine {
         let panelAdded = 0;
         for (const entry of pool) {
           if (added >= needed || panelAdded >= maxPerPanel || !this._running()) break;
+          if (entry?.online !== true) continue;
           const phone = String(entry?.phone || '');
           if (!phone || this.stockSeen.has(phone) || this.inflight.has(phone)) continue;
           if (/-?DUMMY/i.test(String(entry?.deviceId || ''))) continue;
@@ -581,15 +583,15 @@ export class OtpEngine {
           const delWait = this.hub.waitForOtp(phone, {
             deviceIds: [item.deviceId].filter(Boolean),
             timeoutMs: otpTimeoutMs,
-            shouldAbort: () => !this._running(),
             provider: this._providerTag(),
+            sourceKey: srcKey,
           });
           const delStart = await this.toingClient.deleteStart(phone, {
             preferredKey: activeOtpState.key || '',
             shouldAbort: () => !this._running(),
           }).catch((e) => ({ ok: false, reason: String(e?.message || e) }));
           if (!delStart?.ok) {
-            delWait.cancel?.();
+            this.hub.cancelWaiter(phone, 'delete_start_fail');
             await this.toingClient.removeAccount?.(phone, { preferredKey: activeOtpState.key || '' }).catch(() => {});
             this._fail(phone, laneId, String(delStart?.reason || 'delete start fail').slice(0, 40));
             continue;
@@ -620,15 +622,15 @@ export class OtpEngine {
           const reWait = this.hub.waitForOtp(phone, {
             deviceIds: [item.deviceId].filter(Boolean),
             timeoutMs: otpTimeoutMs,
-            shouldAbort: () => !this._running(),
             provider: this._providerTag(),
+            sourceKey: srcKey,
           });
           const reSend = await this.toingClient.sendOtp(phone, {
             preferredKey: activeOtpState.key || '',
             shouldAbort: () => !this._running(),
           }).catch((e) => ({ ok: false, reason: String(e?.message || e) }));
           if (!reSend?.ok) {
-            reWait.cancel?.();
+            this.hub.cancelWaiter(phone, 'relogin_send_fail');
             await this.toingClient.removeAccount?.(phone, { preferredKey: activeOtpState.key || '' }).catch(() => {});
             this._fail(phone, laneId, String(reSend?.reason || 'relogin send fail').slice(0, 40));
             continue;
@@ -751,6 +753,25 @@ export class OtpEngine {
     // Verify send loop ke andar hota hai kyunki OTP ka promise wahi hold
     // karta hai. Ye loop sirf future me parallel verify ke liye jagah hai.
     while (this._running()) await this._sleep(1_500);
+  }
+
+  // ── HEARTBEAT (10s live telemetry) ────────────────────────────────────
+  async _heartbeatLoop() {
+    while (this._running()) {
+      await this._sleep(10_000);
+      if (!this._running()) break;
+      try {
+        const h = this.hub.snapshot();
+        this._log(
+          'info',
+          `📊 stock=${this.stock.length} inflight=${this.inflight.size} scans=${this.stats.scans} `
+          + `added=${this.stats.added} sent=${this.stats.sent} otp=${this.stats.otp} `
+          + `ver=${this.stats.verified} exp=${this.stats.exported} `
+          + `to=${this.stats.otpTimeouts} sendFail=${this.stats.sendFails} verFail=${this.stats.verifyFails} `
+          + `streams=${h.open}/${h.streams} wait=${h.waiting} ev=${h.events} msg=${h.messages}`,
+        );
+      } catch { /* ignore */ }
+    }
   }
 
   // ── PANEL WATCHDOG ──────────────────────────────────────────────────────

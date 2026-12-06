@@ -2312,6 +2312,7 @@ export function registerBotUi({
     }
     await ctx.answerCbQuery('🔥 Starting Firebase Fresh-Only Mode...').catch(() => {});
     db.setSetting('firebaseMode', true);
+    db.setSetting('engineRunning', true);
     if (slotManager.desiredRunning || slotManager.getDashboardSnapshot().runningCount > 0) {
       await slotManager.stopAll({ gracefulMs: 10_000, persistStopped: false });
     }
@@ -2325,6 +2326,7 @@ export function registerBotUi({
 
   bot.action('act_fb_stop', async (ctx) => {
     await ctx.answerCbQuery('🛑 Stopping Firebase lanes...').catch(() => {});
+    db.setSetting('engineRunning', false);
     if (otpEngine?.running) {
       await otpEngine.stop({ gracefulMs: 12_000 });
     }
