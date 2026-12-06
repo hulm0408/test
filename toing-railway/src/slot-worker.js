@@ -428,6 +428,10 @@ export class SlotWorker {
             detail: 'OTP bot ne wahi number dobara diya jo ye slot pehle dekh chuka hai',
           });
         }
+        if (claimRes.excludedPhonesSeen.length > 0) {
+          await this._sleepInterruptible(1_500);
+          if (this._isAborted()) return { ok: false, aborted: true };
+        }
       }
 
       if (claimRes.aborted || this._isAborted()) return { ok: false, aborted: true };
