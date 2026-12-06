@@ -823,10 +823,11 @@ export class SlotWorker {
         : (isBlinkitPlus ? Math.min(rawOtpBudgetMs, 14_500) : (isSwiggy ? Math.min(rawOtpBudgetMs, 16_000) : rawOtpBudgetMs));
       const effectiveRefreshMs = otpSessionRelease
         ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 900)
-        : (isBlinkitPlus ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 750) : (isSwiggy ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 950) : cfg.otpRefreshMs));
+        : (isBlinkitPlus ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 750) : (isSwiggy ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 800) : cfg.otpRefreshMs));
       const otpStartedAt = Date.now();
       const otpDeadline = otpStartedAt + otpBudgetMs;
       const rejectedCodes = new Set();
+      let verifiedOtpCode = '';
       let totalRefreshAttempts = 0;
       let wrongOtpRetries = 0;
       const maxWrongOtpRetries = 2;
@@ -921,6 +922,7 @@ export class SlotWorker {
         if (verifyRes.aborted || this._isAborted()) return;
 
         if (verifyRes.ok) {
+          verifiedOtpCode = String(otpRes.code || '');
           break;
         }
 
@@ -972,7 +974,7 @@ export class SlotWorker {
         this._setStage('deleting', lockedPhone);
         this.db.updateClaimStage(lockedPhone, this.account.id, 'deleting');
 
-        await this._sleepInterruptible(1_000);
+        await this._sleepInterruptible(600);
         if (this._isAborted()) return;
 
         const delWm = await this.client.captureOtpWatermark(lockedPhone);
@@ -997,8 +999,8 @@ export class SlotWorker {
         }
 
         const swiggySubOtpTimeoutMs = Math.min(Number(cfg.otpTimeoutMs) || 30_000, 18_000);
-        const swiggySubRefreshMs = Math.min(Number(cfg.otpRefreshMs) || 2_200, 950);
-        const delRejected = new Set([String(otpRes.code)]);
+        const swiggySubRefreshMs = Math.min(Number(cfg.otpRefreshMs) || 2_200, 800);
+        const delRejected = new Set(verifiedOtpCode ? [verifiedOtpCode] : []);
         let delOtp = await this.client.waitForOtp(lockedPhone, {
           baseline: { ...delWm, rejectedCodes: delRejected },
           timeoutMs: swiggySubOtpTimeoutMs,
@@ -1056,7 +1058,7 @@ export class SlotWorker {
         }
 
         console.log(`[Slot #${this.account.slotNo}] 🗑 DELETED existing Swiggy ${lockedPhone} — ab fresh login OTP bhej raha hoon`);
-        await this._sleepInterruptible(1_500);
+        await this._sleepInterruptible(900);
         if (this._isAborted()) return;
 
         // Fresh login/signup on same number
@@ -1082,7 +1084,7 @@ export class SlotWorker {
           return;
         }
 
-        const reRejected = new Set([String(otpRes.code), String(delOtp.code)]);
+        const reRejected = new Set([verifiedOtpCode, String(delOtp.code)].filter(Boolean));
         let reOtp = await this.client.waitForOtp(lockedPhone, {
           baseline: { ...reWm, rejectedCodes: reRejected },
           timeoutMs: swiggySubOtpTimeoutMs,
