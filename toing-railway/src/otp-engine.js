@@ -93,7 +93,7 @@ export class OtpEngine {
     this.lastScan = { at: 0, added: 0, error: '' };
     this.deadPanels = new Map(); // sourceKey -> { error, at, name }
     this.exhausted = false;
-    this._scanCursor = 0;
+    this._scanCursor = Math.floor(Math.random() * 5000);
     // Dashboard ise padhta hai. start()/stop() isko set karte hain.
     this.desiredRunning = false;
     this.lastError = '';
@@ -333,8 +333,8 @@ export class OtpEngine {
     const allSources = this._liveSources();
     if (!allSources.length) return 0;
 
-    // Rotating window across ALL 7000+ Firebase panels so we never get stuck on the first 140.
-    const batchSize = Math.min(allSources.length, 160);
+    // Rotating window across ALL 7000+ Firebase panels (small fast 80-panel batches finish in ~2.5s).
+    const batchSize = Math.min(allSources.length, 80);
     const startIdx = this._scanCursor % allSources.length;
     const sources = [];
     for (let i = 0; i < batchSize; i += 1) {
@@ -344,7 +344,7 @@ export class OtpEngine {
 
     const cfg = this.getRuntimeConfig();
     const isSwiggy = this._providerTag() === 'swiggy';
-    const parallel = isSwiggy ? 64 : clamp(cfg.engineScanParallel ?? 24, 1, 64);
+    const parallel = isSwiggy ? 40 : clamp(cfg.engineScanParallel ?? 24, 1, 48);
     const scanMs = isSwiggy ? 2_200 : clamp(cfg.engineScanMs ?? 8_000, 2_000, 40_000);
     const needed = want - this.stock.length;
     const now = Date.now();
@@ -371,11 +371,12 @@ export class OtpEngine {
         this.stats.scans += 1;
         if (cancelRef.cancelled || !pool?.length) continue;
 
+        const hasAnyProven = pool.some((e) => e?.smsProven === true && e?.online === true);
         let panelAdded = 0;
         for (const entry of pool) {
           if (added >= needed || panelAdded >= maxPerPanel || cancelRef.cancelled || !this._running()) break;
           if (entry?.online !== true) continue;
-          if (isSwiggy && entry?.smsProven === false) continue;
+          if (isSwiggy && hasAnyProven && entry?.smsProven === false) continue;
           const phone = String(entry?.phone || '');
           if (!phone || this.stockSeen.has(phone) || this.inflight.has(phone)) continue;
           if (/-?DUMMY/i.test(String(entry?.deviceId || ''))) continue;
