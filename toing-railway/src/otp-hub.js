@@ -232,6 +232,44 @@ export class OtpHub {
     await Promise.allSettled(all.map((s) => s.stop()));
   }
 
+  // Dynamic on-demand stream: ensure SSE stream is open for `source`, evicting
+  // the oldest idle stream if `maxStreams` is reached.
+  ensurePanelStream(source, { maxStreams = 180 } = {}) {
+    const key = String(source?.id ?? source?.url ?? '');
+    if (!key) return null;
+    if (this.streams.has(key)) {
+      const existing = this.streams.get(key);
+      // Touch for LRU order
+      this.streams.delete(key);
+      this.streams.set(key, existing);
+      if (existing.state === STREAM_STATE.FAILED) {
+        existing.restart();
+      }
+      return existing;
+    }
+
+    if (this.streams.size >= maxStreams) {
+      const busySources = new Set();
+      for (const list of this.waiters.values()) {
+        for (const w of list) {
+          if (w.sourceKey) busySources.add(w.sourceKey);
+        }
+      }
+      let evictKey = '';
+      for (const k of this.streams.keys()) {
+        if (!busySources.has(k)) { evictKey = k; break; }
+      }
+      if (!evictKey) evictKey = this.streams.keys().next().value || '';
+      if (evictKey) {
+        const old = this.streams.get(evictKey);
+        this.streams.delete(evictKey);
+        try { old?.stop?.().catch(() => {}); } catch { /* ignore */ }
+      }
+    }
+
+    return this._openStream(source, key, { quiet: true });
+  }
+
   // Naya stream add hote hi chalu karo (source baad me add hua ho).
   syncPanels(sources = []) {
     const wanted = new Set();
@@ -259,7 +297,7 @@ export class OtpHub {
   }
 
   // Is number ka OTP chahiye — promise jo match hone par resolve hota hai.
-  waitForOtp(phone, { deviceIds = [], timeoutMs = null, since = Date.now(), provider = '' } = {}) {
+  waitForOtp(phone, { deviceIds = [], timeoutMs = null, since = Date.now(), provider = '', sourceKey = '' } = {}) {
     const key = String(phone || '').trim();
     if (!key) return Promise.resolve({ ok: false, reason: 'no_phone' });
 
@@ -273,6 +311,7 @@ export class OtpHub {
         deviceIds: cleanDeviceIds,
         since,
         provider: String(provider || '').toLowerCase(),
+        sourceKey: String(sourceKey || ''),
         settled: false,
         resolve: (result) => {
           if (waiter.settled) return;
@@ -302,6 +341,18 @@ export class OtpHub {
         this.waitersByDevice.get(did).push(waiter);
       }
     });
+  }
+
+  cancelWaiter(phone, reason = 'cancelled') {
+    const key = String(phone || '').trim();
+    const list = this.waiters.get(key);
+    if (!list?.length) return 0;
+    let count = 0;
+    for (const w of [...list]) {
+      count += 1;
+      w.resolve({ ok: false, reason, phone: key });
+    }
+    return count;
   }
 
   // SSE event aaya — OTP nikaalo aur match karo.

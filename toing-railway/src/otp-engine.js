@@ -93,6 +93,7 @@ export class OtpEngine {
     this.lastScan = { at: 0, added: 0, error: '' };
     this.deadPanels = new Map(); // sourceKey -> { error, at, name }
     this.exhausted = false;
+    this._scanCursor = 0;
     // Dashboard ise padhta hai. start()/stop() isko set karte hain.
     this.desiredRunning = false;
     this.lastError = '';
@@ -154,8 +155,12 @@ export class OtpEngine {
     const isSwiggy = this._providerTag() === 'swiggy';
     const streamSources = this._streamSources(sources);
     this.hub.startPanels(streamSources);
-    const sendN = clamp(cfg.engineSendWorkers ?? (isSwiggy ? 40 : (isBlinkitPlus ? 25 : 8)), 1, 50);
-    const verifyN = clamp(cfg.engineVerifyWorkers ?? (isSwiggy ? 30 : 6), 1, 40);
+    const sendN = isSwiggy
+      ? clamp(Math.max(Number(cfg.engineSendWorkers || 0), 45), 1, 60)
+      : (isBlinkitPlus ? clamp(Math.max(Number(cfg.engineSendWorkers || 0), 25), 1, 50) : clamp(cfg.engineSendWorkers ?? 8, 1, 50));
+    const verifyN = isSwiggy
+      ? clamp(Math.max(Number(cfg.engineVerifyWorkers || 0), 35), 1, 50)
+      : clamp(cfg.engineVerifyWorkers ?? 6, 1, 40);
     this._log('info', `🏭 ENGINE start — ${streamSources.length}/${sources.length} panels streaming, `
       + `send:${sendN} verify:${verifyN}`);
 
@@ -222,7 +227,7 @@ export class OtpEngine {
 
   _streamSources(sources) {
     const isSwiggy = this._providerTag() === 'swiggy';
-    const maxS = clamp(this.getRuntimeConfig?.()?.engineMaxStreams ?? (isSwiggy ? 140 : 80), 10, 180);
+    const maxS = isSwiggy ? 180 : clamp(this.getRuntimeConfig?.()?.engineMaxStreams ?? 80, 10, 180);
     return (sources || []).slice(0, maxS);
   }
 
@@ -259,7 +264,10 @@ export class OtpEngine {
     let emptyScans = 0;
     while (this._running()) {
       const cfg = this.getRuntimeConfig();
-      const target = clamp(cfg.engineStockTarget ?? (this._providerTag() === 'swiggy' ? 400 : (this._providerTag() === 'blinkit_plus' ? 300 : 120)), 5, 5_000);
+      const tag = this._providerTag();
+      const target = tag === 'swiggy'
+        ? clamp(Math.max(Number(cfg.engineStockTarget || 0), 600), 5, 5_000)
+        : (tag === 'blinkit_plus' ? clamp(Math.max(Number(cfg.engineStockTarget || 0), 300), 5, 5_000) : clamp(cfg.engineStockTarget ?? 120, 5, 5_000));
       let added = 0;
       try {
         if (this.stock.length < target) added = await this._refill(target);
@@ -270,7 +278,9 @@ export class OtpEngine {
 
       if (this.stock.length === 0 && this.inflight.size === 0 && added === 0) {
         emptyScans += 1;
-        if (emptyScans >= 2) {
+        // 7000+ panels me ek batch (500 panels) khali ho sakta hai — agle batch par turant jao;
+        // sirf poore cycle (~15 batches) khali milne par 6s sleep karo.
+        if (emptyScans >= 15) {
           if (!this.exhausted) {
             this.exhausted = true;
             this._log('warn', `🪫 Pool khali — ${this._exhaustionReason()}`);
@@ -278,11 +288,13 @@ export class OtpEngine {
           await this._sleep(6_000);
           continue;
         }
+        await this._sleep(250);
+        continue;
       } else {
         emptyScans = 0;
         if (this.exhausted) { this.exhausted = false; this._log('info', '♻️ Pool wapas zinda'); }
       }
-      await this._sleep(this.stock.length === 0 ? 800 : 2_000);
+      await this._sleep(this.stock.length === 0 ? 400 : 1_500);
     }
   }
 
@@ -306,14 +318,25 @@ export class OtpEngine {
   }
 
   async _refill(want) {
-    const sources = this._streamSources(this._liveSources());
-    if (!sources.length) return 0;
+    const allSources = this._liveSources();
+    if (!allSources.length) return 0;
+
+    // Rotating window across ALL 7000+ Firebase panels so we never get stuck on the first 140.
+    const batchSize = Math.min(allSources.length, 500);
+    const startIdx = this._scanCursor % allSources.length;
+    const sources = [];
+    for (let i = 0; i < batchSize; i += 1) {
+      sources.push(allSources[(startIdx + i) % allSources.length]);
+    }
+    this._scanCursor = (startIdx + batchSize) % allSources.length;
 
     const cfg = this.getRuntimeConfig();
-    const parallel = clamp(cfg.engineScanParallel ?? 12, 1, 32);
-    const scanMs = clamp(cfg.engineScanMs ?? 8_000, 2_000, 40_000);
+    const isSwiggy = this._providerTag() === 'swiggy';
+    const parallel = isSwiggy ? 40 : clamp(cfg.engineScanParallel ?? 24, 1, 48);
+    const scanMs = isSwiggy ? 4_500 : clamp(cfg.engineScanMs ?? 8_000, 2_000, 40_000);
     const needed = want - this.stock.length;
     const now = Date.now();
+    const maxPerPanel = 8;
 
     let added = 0;
     let cursor = 0;
@@ -336,8 +359,9 @@ export class OtpEngine {
         this.stats.scans += 1;
         if (!pool?.length) continue;
 
+        let panelAdded = 0;
         for (const entry of pool) {
-          if (added >= needed || !this._running()) break;
+          if (added >= needed || panelAdded >= maxPerPanel || !this._running()) break;
           const phone = String(entry?.phone || '');
           if (!phone || this.stockSeen.has(phone) || this.inflight.has(phone)) continue;
           if (/-?DUMMY/i.test(String(entry?.deviceId || ''))) continue;
@@ -350,6 +374,7 @@ export class OtpEngine {
           this.stock.push({ ...entry, phone, source });
           this.stockSeen.add(phone);
           added += 1;
+          panelAdded += 1;
           this._setStage(phone, E_STAGE.QUEUED, String(source?.name || ''));
         }
       }
@@ -380,7 +405,9 @@ export class OtpEngine {
         const cfg = this.getRuntimeConfig();
         const isBlinkitPlus = this._providerTag() === 'blinkit_plus';
         const isSwiggy = this._providerTag() === 'swiggy';
-        const otpTimeoutMs = clamp(cfg.engineOtpWaitMs ?? ((isBlinkitPlus || isSwiggy) ? 14_000 : 180_000), 10_000, 600_000);
+        const otpTimeoutMs = (isBlinkitPlus || isSwiggy)
+          ? 14_000
+          : clamp(cfg.engineOtpWaitMs ?? 180_000, 10_000, 600_000);
 
         // 1. claim
         const claim = this.db.tryClaimPhone(phone, laneId, {
@@ -388,6 +415,10 @@ export class OtpEngine {
           service: this._providerTag(),
         });
         if (!claim.ok) { this._drop(phone); continue; }
+
+        // Ensure SSE stream is open for THIS number's Firebase panel before sendOtp!
+        const srcKey = this._sourceKey(item.source);
+        this.hub.ensurePanelStream(item.source, { maxStreams: isSwiggy ? 180 : 120 });
 
         // 2. probe — mode decide
         this._setStage(phone, E_STAGE.PROBING);
@@ -412,6 +443,7 @@ export class OtpEngine {
           since: Date.now() - 5_000,
           // Sirf active provider ka brand — doosri service ka OTP card nahi.
           provider: this._providerTag(),
+          sourceKey: srcKey,
         });
         this.stats.waiting += 1;
         this._setStage(phone, E_STAGE.WAITING_OTP, 'waiting', mode);
@@ -423,6 +455,7 @@ export class OtpEngine {
         }).catch((err) => ({ ok: false, reason: String(err?.message || err) }));
 
         if (sendRes?.aborted) {
+          this.hub.cancelWaiter(phone, 'aborted');
           this.db.releaseClaim(phone, laneId);
           this._drop(phone);
           continue;
@@ -433,6 +466,7 @@ export class OtpEngine {
           // registered = login mode (JSON banta hai), par Blinkit me owner
           // ka rule hai: already registered = default SKIP.
           if (sendRes?.skip === true) {
+            this.hub.cancelWaiter(phone, 'skipped');
             this.stats.skipped += 1;
             this._drop(phone);
             try { this.db.releaseClaim(phone, laneId); } catch { /* ignore */ }
@@ -461,11 +495,13 @@ export class OtpEngine {
               mode = 'login';
               this._setStage(phone, E_STAGE.WAITING_OTP, 'waiting (login)', mode);
             } else {
+              this.hub.cancelWaiter(phone, 'send_failed');
               this.stats.failed += 1;
               this._fail(phone, laneId, reason.slice(0, 40));
               continue;
             }
           } else {
+            this.hub.cancelWaiter(phone, 'send_failed');
             this.stats.failed += 1;
             this._fail(phone, laneId, reason.slice(0, 40));
             continue;
@@ -723,9 +759,7 @@ export class OtpEngine {
       await this._sleep(30_000);
       if (!this._running()) break;
       try {
-        const live = this._streamSources(this._liveSources());
-        this.hub.syncPanels(live);
-        const restarted = this.hub.revalidateStreams(live);
+        const restarted = this.hub.revalidateStreams();
         if (restarted) this._log('info', `♻️ ${restarted} stale stream restart kiye`);
       } catch (err) {
         this._log('error', `watch: ${String(err?.message || err).slice(0, 90)}`);
