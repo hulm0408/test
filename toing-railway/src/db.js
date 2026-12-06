@@ -21,11 +21,12 @@ import {
 // Cooldown har service ka alag — is column ki value yahi normalize karta hai.
 // `source` field (jo pehle 'toing_check' / 'swiggy_block' / 'engine' jaisa tha)
 // se bhi infer hota hai, taaki purane call sites bina change chalein.
-export const SERVICES = ['toing', 'blinkit', 'flipkart', 'swiggy', 'zepto'];
+export const SERVICES = ['toing', 'blinkit', 'blinkit_plus', 'flipkart', 'swiggy', 'zepto'];
 export function normalizeService(value) {
   const v = String(value || '').toLowerCase().trim();
   if (!v) return 'toing';
   if (v === 'zepto' || v.startsWith('zepto') || v.includes('zepto') || v.includes('zzbot')) return 'zepto';
+  if (v === 'blinkit_plus' || v.includes('blinkit_plus')) return 'blinkit_plus';
   if (v === 'blinkit' || v.startsWith('blinkit') || v.includes('blinkit')) return 'blinkit';
   if (v === 'flipkart' || v.startsWith('flipkart') || v.includes('flipkart')) return 'flipkart';
   if (v === 'swiggy' || v.startsWith('swiggy') || v.includes('swiggy')) return 'swiggy';
