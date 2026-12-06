@@ -161,19 +161,25 @@ function buildUrl(source, nodePath = '', params = {}) {
 }
 
 export async function fbGet(source, nodePath, params = {}, { timeoutMs = 30_000, fetchImpl = fetch } = {}) {
-  const res = await fetchImpl(buildUrl(source, nodePath, params), {
-    signal: AbortSignal.timeout(Math.max(1_000, Number(timeoutMs) || 30_000)),
-  });
-  if (!res.ok) {
-    const txt = await res.text().catch(() => '');
-    throw new Error(`Firebase ${res.status} (GET ${cleanPath(nodePath)}) ${txt.slice(0, 120)}`.trim());
+  const ms = Math.max(1_000, Number(timeoutMs) || 30_000);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(new Error(`Firebase timeout (${ms}ms)`)), ms);
+  timer.unref?.();
+  try {
+    const res = await fetchImpl(buildUrl(source, nodePath, params), { signal: ctrl.signal });
+    if (!res.ok) {
+      const txt = await res.text().catch(() => '');
+      throw new Error(`Firebase ${res.status} (GET ${cleanPath(nodePath)}) ${txt.slice(0, 120)}`.trim());
+    }
+    const data = await res.json();
+    const firebaseError = _firebaseErrorMessage(data);
+    if (firebaseError) {
+      throw new Error(`Firebase error (GET ${cleanPath(nodePath)}): ${firebaseError.slice(0, 160)}`);
+    }
+    return data;
+  } finally {
+    clearTimeout(timer);
   }
-  const data = await res.json();
-  const firebaseError = _firebaseErrorMessage(data);
-  if (firebaseError) {
-    throw new Error(`Firebase error (GET ${cleanPath(nodePath)}): ${firebaseError.slice(0, 160)}`);
-  }
-  return data;
 }
 
 export async function verifyFirebaseSource(source, { timeoutMs = 10_000, fetchImpl = fetch } = {}) {

@@ -271,7 +271,12 @@ export class OtpEngine {
         : (tag === 'blinkit_plus' ? clamp(Math.max(Number(cfg.engineStockTarget || 0), 300), 5, 5_000) : clamp(cfg.engineStockTarget ?? 120, 5, 5_000));
       let added = 0;
       try {
-        if (this.stock.length < target) added = await this._refill(target);
+        if (this.stock.length < target) {
+          added = await Promise.race([
+            this._refill(target),
+            this._sleep(10_000).then(() => 0),
+          ]);
+        }
       } catch (err) {
         this._log('error', `scan: ${String(err?.message || err).slice(0, 100)}`);
       }
@@ -560,7 +565,7 @@ export class OtpEngine {
           sid: otpState.sid,
           tid: otpState.tid,
           deviceId: otpState.deviceId,
-        }, { shouldAbort: () => !this._running() }).catch((err) => ({ ok: false, reason: String(err?.message || err) }));
+        }, { preferredKey: otpState.key || '', shouldAbort: () => !this._running() }).catch((err) => ({ ok: false, reason: String(err?.message || err) }));
 
         if (!ver?.ok) {
           this.stats.verifyFails += 1;
@@ -582,7 +587,8 @@ export class OtpEngine {
           }
           const delWait = this.hub.waitForOtp(phone, {
             deviceIds: [item.deviceId].filter(Boolean),
-            timeoutMs: otpTimeoutMs,
+            timeoutMs: Math.max(otpTimeoutMs, 20_000),
+            since: Date.now() - 2_000,
             provider: this._providerTag(),
             sourceKey: srcKey,
           });
@@ -621,7 +627,8 @@ export class OtpEngine {
 
           const reWait = this.hub.waitForOtp(phone, {
             deviceIds: [item.deviceId].filter(Boolean),
-            timeoutMs: otpTimeoutMs,
+            timeoutMs: Math.max(otpTimeoutMs, 20_000),
+            since: Date.now() - 2_000,
             provider: this._providerTag(),
             sourceKey: srcKey,
           });
