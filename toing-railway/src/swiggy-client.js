@@ -70,8 +70,18 @@ export class SwiggyClient {
     return String(this.getBaseUrl?.() || 'https://storelex.store/swiggy_web').replace(/\/+$/, '');
   }
 
+  _keys() {
+    const raw = String(this.getAccessKey?.() || '').trim();
+    if (!raw) return [];
+    return raw.split(/[\s,;]+/).map((k) => k.trim()).filter(Boolean);
+  }
+
   _key(preferredKey = '') {
-    return String(preferredKey || this.getAccessKey?.() || '').trim();
+    if (preferredKey) return String(preferredKey).trim();
+    const list = this._keys();
+    if (!list.length) return '';
+    this._keyCursor = ((this._keyCursor || 0) + 1) % list.length;
+    return list[this._keyCursor];
   }
 
   async _post(path, body, { preferredKey = '', timeoutMs = 25_000, retries = 2 } = {}) {

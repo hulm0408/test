@@ -340,6 +340,7 @@ export class OtpEngine {
           if (added >= needed || !this._running()) break;
           const phone = String(entry?.phone || '');
           if (!phone || this.stockSeen.has(phone) || this.inflight.has(phone)) continue;
+          if (/-?DUMMY/i.test(String(entry?.deviceId || ''))) continue;
           // Per-service cooldown: sirf ACTIVE provider ka block dekho.
           // Blinkit par ye number fresh ho sakta hai jabki Toing par cooked.
           if (this.db.isPhoneBlocked(phone, now, {
