@@ -374,8 +374,16 @@ export class OtpHub {
     // isliye Firebase deviceId se waiter match karna zaroori hai!
     const cleanDevId = String(deviceId || '').split('#')[0].trim();
     if (!matched && cleanDevId && this.waitersByDevice.has(cleanDevId)) {
+      const lowText = String(text || '').toLowerCase();
       for (const waiter of [...(this.waitersByDevice.get(cleanDevId) || [])]) {
         if (waiter.since && ts && ts + 1_000 < waiter.since) continue;
+        if (waiter.provider === 'swiggy') {
+          if (!/^\d{6}$/.test(String(code || ''))) continue;
+          if (/(blinkit|zepto|zomato|flipkart|amazon|meesho|nykaa|myntra|paytm|phonepe|gpay)/i.test(lowText) && !/swiggy/i.test(lowText)) continue;
+        } else if (waiter.provider === 'blinkit_plus' || waiter.provider === 'blinkit') {
+          if (!/^\d{4,6}$/.test(String(code || ''))) continue;
+          if (/(swiggy|zepto|zomato|flipkart)/i.test(lowText) && !/blinkit|grofers/i.test(lowText)) continue;
+        }
         matched = true;
         matchedPhone = waiter.phone || matchedPhone;
         this.stats.matched += 1;
