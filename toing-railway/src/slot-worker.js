@@ -675,6 +675,7 @@ export class SlotWorker {
       }
 
       let sendRes;
+      let verifiedOtpCode = '';
       try {
         console.log(`[Slot #${this.account.slotNo}] 📨 SEND_OTP ${lockedPhone} | ${isNew ? 'FRESH ✅' : 'EXISTING ✅'} | bot=${this.otpBotProfile}${claimed.reusedOnScreen ? ' (on-screen)' : ''}`);
 
@@ -820,14 +821,13 @@ export class SlotWorker {
       const isSwiggy = this._providerTag() === 'swiggy';
       const otpBudgetMs = otpSessionRelease
         ? Math.min(rawOtpBudgetMs, 13_000)
-        : (isBlinkitPlus ? Math.min(rawOtpBudgetMs, 14_500) : (isSwiggy ? Math.min(rawOtpBudgetMs, 16_000) : rawOtpBudgetMs));
+        : (isBlinkitPlus ? Math.min(rawOtpBudgetMs, 14_500) : (isSwiggy ? Math.min(rawOtpBudgetMs, 13_500) : rawOtpBudgetMs));
       const effectiveRefreshMs = otpSessionRelease
         ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 900)
         : (isBlinkitPlus ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 750) : (isSwiggy ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 800) : cfg.otpRefreshMs));
       const otpStartedAt = Date.now();
       const otpDeadline = otpStartedAt + otpBudgetMs;
       const rejectedCodes = new Set();
-      let verifiedOtpCode = '';
       let totalRefreshAttempts = 0;
       let wrongOtpRetries = 0;
       const maxWrongOtpRetries = 2;
