@@ -98,7 +98,7 @@ export class BlinkitClient {
     fetchImpl = null,
     logger = null,
     timeouts = {},
-    concurrency = 6,
+    concurrency = 8,
     getAccessKey = null,
     getBaseUrl = null,
   } = {}) {
@@ -117,7 +117,7 @@ export class BlinkitClient {
     this.accessKey = this._resolveKey();
     this.fetchImpl = fetchImpl || globalThis.fetch;
     this.logger = logger;
-    this.concurrency = Math.max(1, Math.min(8, Number(concurrency) || 6));
+    this.concurrency = Math.max(1, Math.min(8, Number(concurrency) || 8));
     this.timeouts = {
       validateMs: 15_000,
       checkMs: 20_000,
