@@ -821,10 +821,10 @@ export class SlotWorker {
       const isSwiggy = this._providerTag() === 'swiggy';
       const otpBudgetMs = otpSessionRelease
         ? Math.min(rawOtpBudgetMs, 13_000)
-        : (isBlinkitPlus ? Math.min(rawOtpBudgetMs, 14_500) : (isSwiggy ? Math.min(rawOtpBudgetMs, 13_500) : rawOtpBudgetMs));
+        : (isBlinkitPlus ? Math.min(rawOtpBudgetMs, 14_500) : (isSwiggy ? Math.min(rawOtpBudgetMs, 11_000) : rawOtpBudgetMs));
       const effectiveRefreshMs = otpSessionRelease
         ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 900)
-        : (isBlinkitPlus ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 750) : (isSwiggy ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 800) : cfg.otpRefreshMs));
+        : (isBlinkitPlus ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 750) : (isSwiggy ? Math.min(Number(cfg.otpRefreshMs) || 2_200, 650) : cfg.otpRefreshMs));
       const otpStartedAt = Date.now();
       const otpDeadline = otpStartedAt + otpBudgetMs;
       const rejectedCodes = new Set();
@@ -974,7 +974,7 @@ export class SlotWorker {
         this._setStage('deleting', lockedPhone);
         this.db.updateClaimStage(lockedPhone, this.account.id, 'deleting');
 
-        await this._sleepInterruptible(600);
+        await this._sleepInterruptible(300);
         if (this._isAborted()) return;
 
         const delWm = await this.client.captureOtpWatermark(lockedPhone);
@@ -999,7 +999,7 @@ export class SlotWorker {
         }
 
         const swiggySubOtpTimeoutMs = Math.min(Number(cfg.otpTimeoutMs) || 30_000, 18_000);
-        const swiggySubRefreshMs = Math.min(Number(cfg.otpRefreshMs) || 2_200, 800);
+        const swiggySubRefreshMs = Math.min(Number(cfg.otpRefreshMs) || 2_200, 650);
         const delRejected = new Set(verifiedOtpCode ? [verifiedOtpCode] : []);
         let delOtp = await this.client.waitForOtp(lockedPhone, {
           baseline: { ...delWm, rejectedCodes: delRejected },
@@ -1058,7 +1058,7 @@ export class SlotWorker {
         }
 
         console.log(`[Slot #${this.account.slotNo}] 🗑 DELETED existing Swiggy ${lockedPhone} — ab fresh login OTP bhej raha hoon`);
-        await this._sleepInterruptible(900);
+        await this._sleepInterruptible(500);
         if (this._isAborted()) return;
 
         // Fresh login/signup on same number

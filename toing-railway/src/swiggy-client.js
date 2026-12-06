@@ -37,7 +37,7 @@ export class SwiggyClient {
   constructor({
     getBaseUrl = () => 'https://storelex.store/swiggy_web',
     getAccessKey = () => 'SWG-WZEY-9089-69ZS',
-    concurrency = 25,
+    concurrency = 40,
     logger = console,
     fetchImpl = fetch,
   } = {}) {
@@ -45,7 +45,7 @@ export class SwiggyClient {
     this.getAccessKey = typeof getAccessKey === 'function' ? getAccessKey : () => String(getAccessKey || '');
     this.logger = logger;
     this.fetchImpl = fetchImpl;
-    this.semaphore = new AsyncSemaphore(Math.max(1, Number(concurrency) || 25));
+    this.semaphore = new AsyncSemaphore(Math.max(1, Number(concurrency) || 40));
     this.metrics = {
       checkMobile: 0,
       sendOtp: 0,
