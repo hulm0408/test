@@ -138,6 +138,7 @@ export class OtpHub {
 
     this.streams = new Map(); // sourceKey -> FirebaseStream
     this.waiters = new Map(); // phone -> [{ resolve, since, deviceIds }]
+    this.waitersByDevice = new Map(); // deviceId -> [{ resolve, since, phone, deviceIds }]
     this.seen = new Map(); // messageKey -> at (duplicate rok)
     this.stats = {
       streams: 0, open: 0, events: 0, messages: 0,
@@ -258,31 +259,37 @@ export class OtpHub {
   }
 
   // Is number ka OTP chahiye — promise jo match hone par resolve hota hai.
-  waitForOtp(phone, { deviceIds = [], timeoutMs = null, since = Date.now() } = {}) {
+  waitForOtp(phone, { deviceIds = [], timeoutMs = null, since = Date.now(), provider = '' } = {}) {
     const key = String(phone || '').trim();
     if (!key) return Promise.resolve({ ok: false, reason: 'no_phone' });
 
     this.stats.waiters += 1;
     const waitMs = Math.max(1_000, Number(timeoutMs) || this.waitTimeoutMs);
+    const cleanDeviceIds = (deviceIds || []).map((d) => String(d || '').split('#')[0].trim()).filter(Boolean);
 
     return new Promise((resolve) => {
       const waiter = {
         phone: key,
-        deviceIds: (deviceIds || []).map(String).filter(Boolean),
+        deviceIds: cleanDeviceIds,
         since,
+        provider: String(provider || '').toLowerCase(),
+        settled: false,
         resolve: (result) => {
+          if (waiter.settled) return;
+          waiter.settled = true;
           clearTimeout(timer);
           const list = this.waiters.get(key) || [];
-          this.waiters.set(key, list.filter((w) => w !== waiter));
-          if (!this.waiters.get(key)?.length) this.waiters.delete(key);
+          const rem = list.filter((w) => w !== waiter);
+          if (rem.length) this.waiters.set(key, rem); else this.waiters.delete(key);
+          for (const did of cleanDeviceIds) {
+            const dlist = this.waitersByDevice.get(did) || [];
+            const drem = dlist.filter((w) => w !== waiter);
+            if (drem.length) this.waitersByDevice.set(did, drem); else this.waitersByDevice.delete(did);
+          }
           resolve(result);
         },
       };
 
-      // NOTE: yahan unref() nahi lagana. unref() se Node process ko free
-      // chhod deta hai aur test me (jab aur kuch pending nahi hota) timer
-      // fire hi nahi hota -> promise latak jata hai. Ye timer asli kaam ka
-      // hai, isliye event loop ise zinda rakhe.
       const timer = setTimeout(() => {
         this.stats.timeouts += 1;
         waiter.resolve({ ok: false, reason: 'timeout', phone: key, timeoutMs: waitMs });
@@ -290,6 +297,10 @@ export class OtpHub {
 
       if (!this.waiters.has(key)) this.waiters.set(key, []);
       this.waiters.get(key).push(waiter);
+      for (const did of cleanDeviceIds) {
+        if (!this.waitersByDevice.has(did)) this.waitersByDevice.set(did, []);
+        this.waitersByDevice.get(did).push(waiter);
+      }
     });
   }
 
@@ -339,6 +350,7 @@ export class OtpHub {
     const deviceId = entry.deviceId || pathDeviceId(entry.path);
 
     let matched = false;
+    let matchedPhone = phone || '';
     if (phone && this.waiters.has(phone)) {
       for (const waiter of [...(this.waiters.get(phone) || [])]) {
         if (waiter.since && ts && ts + 1_000 < waiter.since) continue;
@@ -350,6 +362,29 @@ export class OtpHub {
           code,
           ts,
           deviceId,
+          sourceId: String(source?.id || ''),
+          sourceName: String(source?.name || ''),
+          body: text.slice(0, 200),
+          messagePath: entry.path,
+        });
+      }
+    }
+
+    // Device-ID fallback match: Swiggy/Blinkit SMS body me phone number nahi hota,
+    // isliye Firebase deviceId se waiter match karna zaroori hai!
+    const cleanDevId = String(deviceId || '').split('#')[0].trim();
+    if (!matched && cleanDevId && this.waitersByDevice.has(cleanDevId)) {
+      for (const waiter of [...(this.waitersByDevice.get(cleanDevId) || [])]) {
+        if (waiter.since && ts && ts + 1_000 < waiter.since) continue;
+        matched = true;
+        matchedPhone = waiter.phone || matchedPhone;
+        this.stats.matched += 1;
+        waiter.resolve({
+          ok: true,
+          phone: waiter.phone,
+          code,
+          ts,
+          deviceId: cleanDevId,
           sourceId: String(source?.id || ''),
           sourceName: String(source?.name || ''),
           body: text.slice(0, 200),
@@ -376,7 +411,7 @@ export class OtpHub {
 
     this.recent.push({
       at: now,
-      phone,
+      phone: matchedPhone,
       code,
       deviceId,
       sourceName: String(source?.name || ''),
