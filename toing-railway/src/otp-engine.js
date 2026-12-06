@@ -237,9 +237,12 @@ export class OtpEngine {
 
   _onPanelDead(source, error) {
     const key = this._sourceKey(source);
+    const errStr = String(error || '');
+    const isPermDead = /423|deactivated|404|not found/i.test(errStr) || isDeadSourceError(errStr);
+    const banMs = isPermDead ? 7 * 24 * 60 * 60_000 : 30 * 60_000;
     this.deadPanels.set(key, {
-      until: Date.now() + 30 * 60_000,
-      error: String(error || '').slice(0, 180),
+      until: Date.now() + banMs,
+      error: errStr.slice(0, 180),
       at: Date.now(),
       name: String(source?.name || key),
     });
@@ -247,10 +250,8 @@ export class OtpEngine {
     try {
       this.db.db.prepare(
         'UPDATE firebase_sources SET quarantined_until = ?, last_error = ?, fail_streak = fail_streak + 1 WHERE id = ?',
-      ).run(Date.now() + 30 * 60_000, String(error || '').slice(0, 160), key);
+      ).run(Date.now() + banMs, errStr.slice(0, 160), key);
     } catch { /* best-effort */ }
-    // Hub pehle hi `[OTP-Hub] panel X DEAD: ...` log kar chuka hai.
-    // Dobara log karna hi 800-panel log flood ka aadha hissa tha.
   }
 
   // ── STOCK ───────────────────────────────────────────────────────────────
@@ -534,7 +535,7 @@ export class OtpEngine {
 
         // 6b. 🍔 SWIGGY: already-registered login ke baad delete OTP -> delete -> same number fresh login
         if (this._providerTag() === 'swiggy' && !activeIsNew) {
-          await new Promise((r) => setTimeout(r, 1_000));
+          await new Promise((r) => setTimeout(r, 300));
           if (!this._running()) {
             this.db.releaseClaim(phone, laneId);
             this._drop(phone);
@@ -572,7 +573,7 @@ export class OtpEngine {
             continue;
           }
 
-          await new Promise((r) => setTimeout(r, 1_500));
+          await new Promise((r) => setTimeout(r, 500));
           if (!this._running()) {
             this.db.releaseClaim(phone, laneId);
             this._drop(phone);
