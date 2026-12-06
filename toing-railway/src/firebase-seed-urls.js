@@ -23,7 +23,7 @@
 // OWNER_FIREBASE_URLS inhe poore https URLs me badal deta hai.
 
 export const DEFAULT_FIREBASE_URL = 'https://tata-1d605-default-rtdb.firebaseio.com';
-export const BUILTIN_FIREBASE_SEED_VERSION = 5;
+export const BUILTIN_FIREBASE_SEED_VERSION = 6;
 
 // v3 tak jo 440-URL list seed hoti thi wo yahan thi. Ab owner ne naya batch
 // diya hai, isliye legacy list khaali kar di gayi hai — boot par purani
