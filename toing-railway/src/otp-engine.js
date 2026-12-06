@@ -270,16 +270,20 @@ export class OtpEngine {
         ? clamp(Math.max(Number(cfg.engineStockTarget || 0), 600), 5, 5_000)
         : (tag === 'blinkit_plus' ? clamp(Math.max(Number(cfg.engineStockTarget || 0), 300), 5, 5_000) : clamp(cfg.engineStockTarget ?? 120, 5, 5_000));
       let added = 0;
+      let batchTimedOut = false;
+      const cancelRef = { cancelled: false };
       try {
         if (this.stock.length < target) {
           added = await Promise.race([
-            this._refill(target),
-            this._sleep(10_000).then(() => 0),
+            this._refill(target, cancelRef),
+            this._sleep(6_000).then(() => { batchTimedOut = true; cancelRef.cancelled = true; return 0; }),
           ]);
         }
       } catch (err) {
+        cancelRef.cancelled = true;
         this._log('error', `scan: ${String(err?.message || err).slice(0, 100)}`);
       }
+      if (batchTimedOut) { /* move immediately to next batch */ }
       this.lastScan = { at: Date.now(), added, error: added ? '' : this.lastScan.error };
 
       if (this.stock.length === 0 && this.inflight.size === 0 && added === 0) {
@@ -323,12 +327,12 @@ export class OtpEngine {
     return 'Pool me naye numbers nahi mile';
   }
 
-  async _refill(want) {
+  async _refill(want, cancelRef = { cancelled: false }) {
     const allSources = this._liveSources();
     if (!allSources.length) return 0;
 
     // Rotating window across ALL 7000+ Firebase panels so we never get stuck on the first 140.
-    const batchSize = Math.min(allSources.length, 200);
+    const batchSize = Math.min(allSources.length, 160);
     const startIdx = this._scanCursor % allSources.length;
     const sources = [];
     for (let i = 0; i < batchSize; i += 1) {
@@ -338,24 +342,24 @@ export class OtpEngine {
 
     const cfg = this.getRuntimeConfig();
     const isSwiggy = this._providerTag() === 'swiggy';
-    const parallel = isSwiggy ? 60 : clamp(cfg.engineScanParallel ?? 24, 1, 60);
-    const scanMs = isSwiggy ? 2_000 : clamp(cfg.engineScanMs ?? 8_000, 2_000, 40_000);
+    const parallel = isSwiggy ? 64 : clamp(cfg.engineScanParallel ?? 24, 1, 64);
+    const scanMs = isSwiggy ? 2_200 : clamp(cfg.engineScanMs ?? 8_000, 2_000, 40_000);
     const needed = want - this.stock.length;
     const now = Date.now();
-    const maxPerPanel = this.stock.length < 200 ? 40 : 12;
+    const maxPerPanel = 6;
 
     let added = 0;
     let cursor = 0;
 
     const workers = Array.from({ length: Math.min(parallel, sources.length) }, async () => {
-      while (this._running() && added < needed) {
+      while (this._running() && !cancelRef.cancelled && added < needed) {
         const idx = cursor++;
         if (idx >= sources.length) return;
         const source = sources[idx];
 
         let pool = [];
         try {
-          pool = await this.listPoolNumbers(source, { timeoutMs: scanMs, fetchImpl: this.fetchImpl });
+          pool = await this.listPoolNumbers(source, { timeoutMs: scanMs, fetchImpl: this.fetchImpl, fast: isSwiggy });
         } catch (err) {
           const msg = String(err?.message || err).slice(0, 200);
           this.lastScan.error = msg.slice(0, 120);
@@ -363,12 +367,13 @@ export class OtpEngine {
           continue;
         }
         this.stats.scans += 1;
-        if (!pool?.length) continue;
+        if (cancelRef.cancelled || !pool?.length) continue;
 
         let panelAdded = 0;
         for (const entry of pool) {
-          if (added >= needed || panelAdded >= maxPerPanel || !this._running()) break;
+          if (added >= needed || panelAdded >= maxPerPanel || cancelRef.cancelled || !this._running()) break;
           if (entry?.online !== true) continue;
+          if (isSwiggy && entry?.smsProven === false) continue;
           const phone = String(entry?.phone || '');
           if (!phone || this.stockSeen.has(phone) || this.inflight.has(phone)) continue;
           if (/-?DUMMY/i.test(String(entry?.deviceId || ''))) continue;

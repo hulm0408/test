@@ -329,11 +329,36 @@ export function _parseClientsPool(raw) {
   return out;
 }
 
-export async function listPoolNumbers(source, { timeoutMs = 30_000, fetchImpl = fetch } = {}) {
+export async function listPoolNumbers(source, { timeoutMs = 30_000, fetchImpl = fetch, fast = false } = {}) {
   const forcedLegacy = String(source?.numbersPath || '').trim();
 
   if (!forcedLegacy) {
     const clientsPath = String(source?.clientsPath || 'clients').trim() || 'clients';
+    if (fast) {
+      const msgPath = String(source?.messagesPath || 'messages').trim() || 'messages';
+      const [clientsRes, msgRes] = await Promise.allSettled([
+        fbGet(source, clientsPath, {}, { timeoutMs, fetchImpl }),
+        fbGet(source, msgPath, { shallow: 'true' }, { timeoutMs, fetchImpl }),
+      ]);
+      if (clientsRes.status === 'rejected') {
+        const msg = String(clientsRes.reason?.message || '');
+        if (!/Firebase 404\b/.test(msg)) throw clientsRes.reason;
+        return [];
+      }
+      const raw = clientsRes.value;
+      if (!raw || typeof raw !== 'object') return [];
+      const pool = _parseClientsPool(raw);
+      if (!pool.length) return [];
+      const msgShallow = msgRes.status === 'fulfilled' && msgRes.value && typeof msgRes.value === 'object' ? msgRes.value : null;
+      if (msgShallow) {
+        for (const e of pool) {
+          e.smsProven = Boolean(msgShallow[e.childKey] || msgShallow[e.deviceId]);
+        }
+        pool.sort((a, b) => (b.smsProven ? 1 : 0) - (a.smsProven ? 1 : 0));
+      }
+      return pool;
+    }
+
     const tryPaths = clientsPath === 'clients' ? ['clients', 'devices'] : [clientsPath];
     for (const ep of tryPaths) {
       let raw = null;
