@@ -216,7 +216,9 @@ export class SwiggyClient {
     this.metrics.deleteStart += 1;
     const res = await this.semaphore.run(() => this._post(`/api/accounts/${encodeURIComponent(phone)}/delete/start`, {}, { preferredKey, timeoutMs: 25_000 }));
     if (!res.ok || res.data?.success === false) {
-      return { ok: false, status: res.status, reason: failReason(res.data, res.status) };
+      const reason = failReason(res.data, res.status);
+      console.warn(`[Swiggy] deleteStart fail ${phone} (HTTP ${res.status}): ${reason}`);
+      return { ok: false, status: res.status, reason };
     }
     return { ok: true, data: res.data };
   }
@@ -231,9 +233,31 @@ export class SwiggyClient {
       otp: String(otp || '').trim(),
     }, { preferredKey, timeoutMs: 25_000 }));
     if (!res.ok || res.data?.success === false) {
-      return { ok: false, status: res.status, reason: failReason(res.data, res.status) };
+      const reason = failReason(res.data, res.status);
+      console.warn(`[Swiggy] deleteConfirm fail ${phone} (HTTP ${res.status}): ${reason}`);
+      return {
+        ok: false,
+        status: res.status,
+        otpRejected: /(invalid|incorrect|wrong|otp|expire|mismatch)/i.test(reason),
+        reason,
+      };
     }
     return { ok: true, data: res.data };
+  }
+
+  async removeAccount(mobile, { preferredKey = '' } = {}) {
+    const phone = normPhone(mobile);
+    if (!phone) return { ok: false };
+    const key = preferredKey || this._getKey();
+    try {
+      const res = await this.fetchImpl(`${this._baseUrl()}/api/accounts/${encodeURIComponent(phone)}`, {
+        method: 'DELETE',
+        headers: { 'x-user-key': key },
+      });
+      return { ok: res.ok, status: res.status };
+    } catch {
+      return { ok: false };
+    }
   }
 
   async exportAccount(mobile, { otpState = {}, preferredKey = '', shouldAbort = null } = {}) {

@@ -1006,6 +1006,9 @@ export class SlotWorker {
         this._setStage('deleting', lockedPhone);
         this.db.updateClaimStage(lockedPhone, this.account.id, 'deleting');
 
+        await this._sleepInterruptible(1_000);
+        if (this._isAborted()) return;
+
         const delWm = await this.client.captureOtpWatermark(lockedPhone);
         if (this._isAborted()) return;
 
@@ -1015,6 +1018,7 @@ export class SlotWorker {
         });
         if (delStart?.aborted || this._isAborted()) return;
         if (!delStart?.ok) {
+          await this.toingClient.removeAccount?.(lockedPhone, { preferredKey: activeSendRes.key || '' }).catch(() => {});
           this.lastError = `delete_start: ${delStart?.reason || 'failed'}`.slice(0, 180);
           this._logNumberEvent({
             phone: lockedPhone,
@@ -1035,6 +1039,7 @@ export class SlotWorker {
         });
         if (delOtp?.aborted || this._isAborted()) return;
         if (!delOtp?.ok) {
+          await this.toingClient.removeAccount?.(lockedPhone, { preferredKey: activeSendRes.key || '' }).catch(() => {});
           this._logNumberEvent({
             phone: lockedPhone,
             outcome: 'drop',
@@ -1051,6 +1056,7 @@ export class SlotWorker {
         });
         if (delConf?.aborted || this._isAborted()) return;
         if (!delConf?.ok) {
+          await this.toingClient.removeAccount?.(lockedPhone, { preferredKey: activeSendRes.key || '' }).catch(() => {});
           this._logNumberEvent({
             phone: lockedPhone,
             outcome: 'drop',
@@ -1061,7 +1067,9 @@ export class SlotWorker {
           return;
         }
 
-        console.log(`[Slot #${this.slotNo}] 🗑 DELETED existing Swiggy ${lockedPhone} — ab fresh login OTP bhej raha hoon`);
+        console.log(`[Slot #${this.account.slotNo}] 🗑 DELETED existing Swiggy ${lockedPhone} — ab fresh login OTP bhej raha hoon`);
+        await this._sleepInterruptible(1_500);
+        if (this._isAborted()) return;
 
         // Fresh login/signup on same number
         this._setStage('relogin_otp', lockedPhone);
